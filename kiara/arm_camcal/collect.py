@@ -7,6 +7,7 @@ into a pixel <-> table mapping.
 
     uv run python -m kiara.arm_camcal.collect --teach            # you place the open gripper around the object
     uv run python -m kiara.arm_camcal.collect --start 0.18 0.0   # object already at a known point
+    uv run python -m kiara.arm_camcal.collect --find green       # wrist camera finds and centres on it
 """
 
 from __future__ import annotations
@@ -22,8 +23,10 @@ import cv2
 from kiara.arm.client import ArmClient, ArmError
 from kiara.camera.client import CameraClient
 from kiara.config.settings import DATA_DIR, READY, TABLE_X, TABLE_Y
+from kiara.detection.color_objects import find_color_blobs
 from kiara.detection.dark_objects import draw, find_dark_blobs
 from kiara.manipulation.pick_place import go_park, pick, place
+from kiara.visual_servo.wrist_center import ServoLog, center_over
 
 SETTLE_S = 1.5
 
@@ -58,10 +61,10 @@ def teach(arm: ArmClient) -> tuple[float, float]:
     return x, y
 
 
-def snapshot(cam: CameraClient, run: Path, idx: int) -> dict:
+def snapshot(cam: CameraClient, run: Path, idx: int, detect) -> dict:
     world = cam.grab("world", settle_s=SETTLE_S)
     wrist = cam.grab("wrist")
-    blobs = find_dark_blobs(world)
+    blobs = detect(world)
     cv2.imwrite(str(run / f"{idx:02d}_world.jpg"), world)
     cv2.imwrite(str(run / f"{idx:02d}_wrist.jpg"), wrist)
     cv2.imwrite(str(run / f"{idx:02d}_world_det.png"), draw(world, blobs))
@@ -74,6 +77,7 @@ def main() -> None:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--teach", action="store_true", help="hand-guide the open gripper around the object")
     src.add_argument("--start", nargs=2, type=float, metavar=("X", "Y"), help="object's current table point")
+    src.add_argument("--find", metavar="COLOR", help="find the object of this colour with the wrist camera")
     ap.add_argument("--limit", type=int, default=0, help="only the first N grid points")
     args = ap.parse_args()
 
@@ -83,7 +87,15 @@ def main() -> None:
     samples = (run / "samples.jsonl").open("a")
     print(f"run folder: {run}")
 
-    cur = teach(arm) if args.teach else tuple(args.start)
+    color = args.find
+    detect = (lambda img: find_color_blobs(img, color)) if color else find_dark_blobs
+    if args.find:
+        servo = ServoLog()
+        cur = center_over(arm, cam, detect, READY.x, READY.y, log=servo)
+        (run / "servo.json").write_text(json.dumps(servo.rows, indent=1))
+        print(f"wrist camera centred on the {color} object at ({cur[0]:.3f}, {cur[1]:.3f})")
+    else:
+        cur = teach(arm) if args.teach else tuple(args.start)
     grid = default_grid()[: args.limit or None]
     try:
         for i, (tx, ty) in enumerate(grid):
@@ -94,8 +106,10 @@ def main() -> None:
                 print("  close did not stall: nothing gripped. Stopping; check the object position.")
                 break
             placed = place(arm, tx, ty)
+            # arm is now right above the object it just put down: where it appears in the wrist camera
+            wrist_blobs = detect(cam.grab("wrist", settle_s=0.8))
             go_park(arm)
-            snap = snapshot(cam, run, i)
+            snap = snapshot(cam, run, i, detect)
             st = placed["state_at_place"]
             row = {
                 "t": now(), "index": i,
@@ -105,6 +119,7 @@ def main() -> None:
                 "motor_steps": [j["steps"] for j in st["joints"]],
                 "joint_angles_rad": [j["angle_rad"] for j in st["joints"]],
                 **snap,
+                "wrist_px_when_above": ([wrist_blobs[0].u, wrist_blobs[0].v] if wrist_blobs else None),
                 "duration_s": round(time.time() - t0, 1),
                 "log": picked["log"] + placed["log"],
             }
