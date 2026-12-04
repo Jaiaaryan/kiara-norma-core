@@ -2,10 +2,13 @@
 
 Every waypoint is solved before anything moves; if one is unreachable or would collide, nothing is sent.
 Shape: open -> above (pre) -> down -> close -> ease grip -> up -> above target -> down -> open -> up.
+Vertical legs (down / up) are cut into 1 cm steps: one joint-space move between two heights swings the
+jaws sideways on the way, which knocked the released object over (seen on hardware 2026-12-04).
 """
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 from kiara.arm.client import ArmClient, ArmError
@@ -15,6 +18,8 @@ PRE_Z = 0.06  # approach height of the tool point above the table
 GRIP_Z = 0.008  # tool point (jaw tip edge) height when gripping a small object on the table
 OPEN = 1.0
 EASE = 0.02  # after a stalled close, re-send this much wider to stop straining (0.05 upstream dropped our block)
+RELEASE_EXTRA = 0.25  # open only this much wider than the grip when letting go (full open sweeps the jaws)
+STEP_Z = 0.01  # vertical leg step
 
 
 @dataclass
@@ -42,6 +47,16 @@ def _move(arm: ArmClient, p: Pose, log: StepLog, name: str) -> dict:
     return r
 
 
+def _vertical(arm: ArmClient, x: float, y: float, z_from: float, z_to: float, yaw: float,
+              log: StepLog, name: str) -> dict:
+    """Go from z_from to z_to at (x, y) in STEP_Z steps so the tool point stays on the vertical line."""
+    n = max(1, round(abs(z_to - z_from) / STEP_Z))
+    r: dict = {}
+    for i in range(1, n + 1):
+        r = _move(arm, Pose(x, y, z_from + (z_to - z_from) * i / n, yaw), log, f"{name}_{i}/{n}")
+    return r
+
+
 def approach_z(arm: ArmClient, x: float, y: float, yaw: float = 0.0) -> float:
     """Highest approach height up to PRE_Z that reaches (x, y); reach shrinks as the gripper rises."""
     for z in (PRE_Z, 0.05, 0.04, 0.03):
@@ -57,26 +72,28 @@ def pick(arm: ArmClient, x: float, y: float, yaw: float = 0.0, log: StepLog | No
     solve_all(arm, [above, down])
     log.add("open", arm.gripper(OPEN))
     _move(arm, above, log, "above_pick")
-    _move(arm, down, log, "down_pick")
+    _vertical(arm, x, y, above.z, down.z, yaw, log, "down_pick")
     close = log.add("close", arm.gripper(0.0))
     gripped = close["motion"]["status"] == "stalled"
     grip = arm.state()["gripper"]
     if gripped:
         log.add("ease_grip", arm.gripper(min(grip + EASE, OPEN)))
-    _move(arm, above, log, "lift")
+    _vertical(arm, x, y, down.z, above.z, yaw, log, "lift")
     return {"gripped": gripped, "grip": grip, "log": log.steps}
 
 
-def place(arm: ArmClient, x: float, y: float, yaw: float = 0.0, log: StepLog | None = None) -> dict:
-    """Put the held object down at table point (x, y) and lift clear."""
+def place(arm: ArmClient, x: float, y: float, yaw: float = 0.0, grip: float = 0.2,
+          log: StepLog | None = None) -> dict:
+    """Put the held object down at table point (x, y), let go gently and rise straight up."""
     log = log or StepLog()
-    above, down = Pose(x, y, PRE_Z, yaw), Pose(x, y, GRIP_Z + 0.004, yaw)
+    above, down = Pose(x, y, approach_z(arm, x, y, yaw), yaw), Pose(x, y, GRIP_Z + 0.004, yaw)
     solve_all(arm, [above, down])
     _move(arm, above, log, "above_place")
-    _move(arm, down, log, "down_place")
+    _vertical(arm, x, y, above.z, down.z, yaw, log, "down_place")
     at_place = arm.state()  # measured pose + motor steps while the object sits on the table
-    log.add("release", arm.gripper(OPEN))
-    _move(arm, above, log, "retreat")
+    log.add("release", arm.gripper(min(grip + RELEASE_EXTRA, OPEN)))
+    time.sleep(0.5)
+    _vertical(arm, x, y, down.z, above.z, yaw, log, "retreat")
     return {"state_at_place": at_place, "log": log.steps}
 
 

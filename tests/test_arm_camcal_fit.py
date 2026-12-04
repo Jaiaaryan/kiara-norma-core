@@ -29,6 +29,6 @@ def test_static_blob_ignored():
 
 def test_grid_is_snake_and_in_reach():
     g = default_grid()
-    assert len(g) == 12
+    assert len(g) == 20
     steps = [np.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(g, g[1:])]
     assert max(steps) <= 0.061

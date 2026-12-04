@@ -25,16 +25,16 @@ from kiara.camera.client import CameraClient
 from kiara.config.settings import DATA_DIR, READY, TABLE_X, TABLE_Y
 from kiara.detection.color_objects import find_color_blobs
 from kiara.detection.dark_objects import draw, find_dark_blobs
-from kiara.manipulation.pick_place import go_park, pick, place
+from kiara.manipulation.pick_place import approach_z, go_park, pick, place
 from kiara.visual_servo.wrist_center import ServoLog, center_over, search
 
 SETTLE_S = 1.5
 
 
 def default_grid() -> list[tuple[float, float]]:
-    """3 x 4 table points in snake order (short moves between neighbours)."""
-    xs = [0.13, 0.17, 0.21]
-    ys = [-0.09, -0.03, 0.03, 0.09]
+    """4 x 5 table points across the reachable board, snake order (short moves between neighbours)."""
+    xs = [0.12, 0.155, 0.19, 0.225]
+    ys = [-0.12, -0.06, 0.0, 0.06, 0.12]
     pts = [(x, y) for i, x in enumerate(xs) for y in (ys if i % 2 == 0 else ys[::-1])]
     assert all(TABLE_X[0] <= x <= TABLE_X[1] and TABLE_Y[0] <= y <= TABLE_Y[1] for x, y in pts)
     return pts
@@ -97,7 +97,14 @@ def main() -> None:
         print(f"wrist camera centred on the {color} object at ({cur[0]:.3f}, {cur[1]:.3f})")
     else:
         cur = teach(arm) if args.teach else tuple(args.start)
-    grid = default_grid()[: args.limit or None]
+    grid = []
+    for gx, gy in default_grid():
+        try:
+            approach_z(arm, gx, gy)
+            grid.append((gx, gy))
+        except ArmError:
+            print(f"skipping unreachable grid point ({gx:.3f}, {gy:.3f})")
+    grid = grid[: args.limit or None]
     try:
         for i, (tx, ty) in enumerate(grid):
             t0 = time.time()
@@ -108,7 +115,7 @@ def main() -> None:
             if not picked["gripped"]:
                 print("  close did not stall: nothing gripped. Stopping; check the object position.")
                 break
-            placed = place(arm, tx, ty)
+            placed = place(arm, tx, ty, grip=picked["grip"])
             # arm is now right above the object it just put down: where it appears in the wrist camera
             wrist_blobs = detect(cam.grab("wrist", settle_s=0.8))
             go_park(arm)
