@@ -1,6 +1,6 @@
 """Generate print-ready calibration targets as vector PDFs (exact millimetres).
 
-    uv run python -m kiara.printables            # writes print/chessboard.pdf and print/aruco_markers.pdf
+    uv run python -m kiara.printables.generate           # writes print/chessboard.pdf and print/aruco_markers.pdf
 
 Print at 100% / "Actual size" (never "Fit to page") and check the 100 mm scale bar with a ruler.
 """
@@ -15,7 +15,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
-OUT = Path(__file__).resolve().parent.parent / "print"
+OUT = Path(__file__).resolve().parents[2] / "print"
 
 # Chessboard: 10 x 7 squares -> 9 x 6 inner corners. 250 x 175 mm fits A4 and US Letter landscape.
 CHESS_COLS, CHESS_ROWS, CHESS_SQUARE_MM = 10, 7, 25.0

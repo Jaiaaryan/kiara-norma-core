@@ -1,0 +1,127 @@
+"""Self-calibrate the world camera against the arm with one small dark object (no printed targets).
+
+The arm picks the object, puts it down on a grid of known table points, parks out of view, and the
+world camera photographs it. Each sample stores the commanded target, the arm's measured pose and
+motor steps at release, every dark blob found, and the world + wrist images. fit.py turns the samples
+into a pixel <-> table mapping.
+
+    uv run python -m kiara.arm_camcal.collect --teach            # you place the open gripper around the object
+    uv run python -m kiara.arm_camcal.collect --start 0.18 0.0   # object already at a known point
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import cv2
+
+from kiara.arm.client import ArmClient, ArmError
+from kiara.camera.client import CameraClient
+from kiara.config.settings import DATA_DIR, READY, TABLE_X, TABLE_Y
+from kiara.detection.dark_objects import draw, find_dark_blobs
+from kiara.manipulation.pick_place import go_park, pick, place
+
+SETTLE_S = 1.5
+
+
+def default_grid() -> list[tuple[float, float]]:
+    """3 x 4 table points in snake order (short moves between neighbours)."""
+    xs = [0.13, 0.17, 0.21]
+    ys = [-0.09, -0.03, 0.03, 0.09]
+    pts = [(x, y) for i, x in enumerate(xs) for y in (ys if i % 2 == 0 else ys[::-1])]
+    assert all(TABLE_X[0] <= x <= TABLE_X[1] and TABLE_Y[0] <= y <= TABLE_Y[1] for x, y in pts)
+    return pts
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def teach(arm: ArmClient) -> tuple[float, float]:
+    input("Hold the arm. Press Enter to release torque (the arm goes limp)...")
+    arm.gripper(1.0)
+    arm.torque(False)
+    input("Put the open jaws around the object, gripper vertical, tips near the table. Press Enter...")
+    xs, ys = [], []
+    for _ in range(5):
+        p = arm.state()["pose"]["position"]
+        xs.append(p["x"])
+        ys.append(p["y"])
+        time.sleep(0.1)
+    x, y = sum(xs) / len(xs), sum(ys) / len(ys)
+    input(f"Object read at x={x:.3f} y={y:.3f}. Keep holding the arm; press Enter and it powers up "
+          "and lifts to the approach height...")
+    return x, y
+
+
+def snapshot(cam: CameraClient, run: Path, idx: int) -> dict:
+    world = cam.grab("world", settle_s=SETTLE_S)
+    wrist = cam.grab("wrist")
+    blobs = find_dark_blobs(world)
+    cv2.imwrite(str(run / f"{idx:02d}_world.jpg"), world)
+    cv2.imwrite(str(run / f"{idx:02d}_wrist.jpg"), wrist)
+    cv2.imwrite(str(run / f"{idx:02d}_world_det.png"), draw(world, blobs))
+    return {"image": f"{idx:02d}_world.jpg", "image_size": [world.shape[1], world.shape[0]],
+            "blobs": [b.as_dict() for b in blobs]}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--teach", action="store_true", help="hand-guide the open gripper around the object")
+    src.add_argument("--start", nargs=2, type=float, metavar=("X", "Y"), help="object's current table point")
+    ap.add_argument("--limit", type=int, default=0, help="only the first N grid points")
+    args = ap.parse_args()
+
+    arm, cam = ArmClient(), CameraClient()
+    run = DATA_DIR / "arm_camcal" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run.mkdir(parents=True)
+    samples = (run / "samples.jsonl").open("a")
+    print(f"run folder: {run}")
+
+    cur = teach(arm) if args.teach else tuple(args.start)
+    grid = default_grid()[: args.limit or None]
+    try:
+        for i, (tx, ty) in enumerate(grid):
+            t0 = time.time()
+            print(f"[{i + 1}/{len(grid)}] pick at ({cur[0]:.3f}, {cur[1]:.3f}) -> place at ({tx:.3f}, {ty:.3f})")
+            picked = pick(arm, *cur)
+            if not picked["gripped"]:
+                print("  close did not stall: nothing gripped. Stopping; check the object position.")
+                break
+            placed = place(arm, tx, ty)
+            go_park(arm)
+            snap = snapshot(cam, run, i)
+            st = placed["state_at_place"]
+            row = {
+                "t": now(), "index": i,
+                "picked_from": {"x": cur[0], "y": cur[1]}, "grip_opening": picked["grip"],
+                "target": {"x": tx, "y": ty},
+                "measured_pose": st["pose"],
+                "motor_steps": [j["steps"] for j in st["joints"]],
+                "joint_angles_rad": [j["angle_rad"] for j in st["joints"]],
+                **snap,
+                "duration_s": round(time.time() - t0, 1),
+                "log": picked["log"] + placed["log"],
+            }
+            samples.write(json.dumps(row) + "\n")
+            samples.flush()
+            print(f"  blobs: {[(round(b['u'], 1), round(b['v'], 1)) for b in snap['blobs']]}")
+            cur = (tx, ty)
+    except ArmError as e:
+        print(f"stopped: {e}")
+    finally:
+        samples.close()
+        try:
+            arm.move_to(READY, execute=True)
+        except ArmError as e:
+            print(f"could not return to ready: {e}")
+        print(f"object left at ({cur[0]:.3f}, {cur[1]:.3f}). samples: {run / 'samples.jsonl'}")
+
+
+if __name__ == "__main__":
+    main()
