@@ -1,0 +1,11 @@
+# Progress log
+
+Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was done, arm pose / camera placement involved, result, commit.
+
+| Time (UTC) | Phase | What was done | Pose / placement | Result | Commit |
+|---|---|---|---|---|---|
+| 2026-12-04T20:03Z | Setup | Detected servo bus adapter (WCH CH343) | Follower arm on USB, 12 V | `/dev/cu.usbmodem5B3E0901391`, bus serial `5B3E090139` | — |
+| 2026-12-04T20:13Z | Setup | Calibrated follower in Station web UI (manual sweep + Auto Calibrate + Save/Done) | Arm clamped to table | All 8 motors frozen. Midpoints 39 / 3678 / 374 / 265 / 489 / 3819 / 1748 / 4009. Motors 2, 4 and 6 rejected an acceleration write (kept 50), so calibration is unaffected | — |
+| 2026-12-04T20:15Z | Setup | Created repo, pushed to private GitHub `Jaiaaryan/kiara-norma-core` | — | OK | 64b335b |
+| 2026-12-04T20:42Z | P0 | Phased plan approved (docs/PLAN.md); started conventions + plumbing | World camera mounted, wrist camera on gripper | — | — |
+| 2026-12-04T20:44Z | P0/P1 | AGENTS.md (10-min commit rule, safety, conventions), CLAUDE.md, docs/, checkpoint.sh; cloned norma-core v0.1.0-beta.12 and built elrobot-ik (133 upstream tests pass); root uv project (py3.12, OpenCV 5.1, MuJoCo 4.1); generated chessboard + ArUco PDFs | — | Detection verified on rendered PDFs (54/54 corners, IDs 0,1) | (this commit) |

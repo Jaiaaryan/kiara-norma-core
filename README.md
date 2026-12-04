@@ -1,4 +1,6 @@
-# ElRobot
+# ElRobot (kiara-norma-core)
+
+Rules for agents and people: [AGENTS.md](AGENTS.md). Plan: [docs/PLAN.md](docs/PLAN.md). Progress: [docs/progress-log.md](docs/progress-log.md).
 
 Workspace for a [Norma-Core ElRobot](https://github.com/norma-core/norma-core/tree/main/hardware/elrobot) (7+1 DoF, Feetech ST3215 servos).
 
