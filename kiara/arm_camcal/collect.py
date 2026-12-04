@@ -109,9 +109,12 @@ def main() -> None:
         for i, (tx, ty) in enumerate(grid):
             t0 = time.time()
             print(f"[{i + 1}/{len(grid)}] pick at ({cur[0]:.3f}, {cur[1]:.3f}) -> place at ({tx:.3f}, {ty:.3f})")
-            if color:  # trust the camera, not the last placement: re-centre on the object first
-                cur = center_over(arm, cam, detect, *cur, heights=(0.05,))
             picked = pick(arm, *cur)
+            if not picked["gripped"] and color:  # missed: find it with the wrist camera and try once more
+                print("  missed; re-centring with the wrist camera")
+                arm.gripper(1.0)
+                cur = center_over(arm, cam, detect, *cur, heights=(0.05,))
+                picked = pick(arm, *cur)
             if not picked["gripped"]:
                 print("  close did not stall: nothing gripped. Stopping; check the object position.")
                 break

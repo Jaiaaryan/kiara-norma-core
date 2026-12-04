@@ -111,7 +111,14 @@ def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y
             else:
                 log.rows.append({"z": z, "iter": it, "note": "at reach limit"})
                 break
+            last = (x, y)
             x, y = x + float(step[0]), y + float(step[1])
             _go(arm, x, y, z, yaw)
-            p = _see(cam, detect, ref_scale)
+            try:
+                p = _see(cam, detect, ref_scale)
+            except ArmError:  # hidden behind a jaw: go back to where it was last seen and stop here
+                x, y = last
+                _go(arm, x, y, z, yaw)
+                log.rows.append({"z": z, "iter": it, "note": "object lost after step; reverted"})
+                break
     return x, y
