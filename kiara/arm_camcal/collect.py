@@ -79,6 +79,7 @@ def main() -> None:
     src.add_argument("--start", nargs=2, type=float, metavar=("X", "Y"), help="object's current table point")
     src.add_argument("--find", metavar="COLOR", help="find the object of this colour with the wrist camera")
     ap.add_argument("--limit", type=int, default=0, help="only the first N grid points")
+    ap.add_argument("--color", help="object colour for detection (default: dark object); --find sets it")
     args = ap.parse_args()
 
     arm, cam = ArmClient(), CameraClient()
@@ -87,7 +88,7 @@ def main() -> None:
     samples = (run / "samples.jsonl").open("a")
     print(f"run folder: {run}")
 
-    color = args.find
+    color = args.find or args.color
     detect = (lambda img: find_color_blobs(img, color)) if color else find_dark_blobs
     if args.find:
         servo = ServoLog()
@@ -101,6 +102,8 @@ def main() -> None:
         for i, (tx, ty) in enumerate(grid):
             t0 = time.time()
             print(f"[{i + 1}/{len(grid)}] pick at ({cur[0]:.3f}, {cur[1]:.3f}) -> place at ({tx:.3f}, {ty:.3f})")
+            if color:  # trust the camera, not the last placement: re-centre on the object first
+                cur = center_over(arm, cam, detect, *cur, heights=(0.05,))
             picked = pick(arm, *cur)
             if not picked["gripped"]:
                 print("  close did not stall: nothing gripped. Stopping; check the object position.")

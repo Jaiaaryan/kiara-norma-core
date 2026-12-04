@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 
 from kiara.config.settings import CALIB_DIR
+from kiara.detection.color_objects import find_color_blobs
 
 STATIC_PX = 4.0  # a blob seen at the same pixel in most samples is scenery, not the object
 
@@ -101,8 +102,13 @@ def overlay(img: np.ndarray, H: np.ndarray, step: float = 0.05) -> np.ndarray:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run", type=Path)
+    ap.add_argument("--color", help="re-detect this colour in the saved world images (e.g. green)")
     args = ap.parse_args()
     samples = load(args.run)
+    if args.color:
+        for s in samples:
+            img = cv2.imread(str(args.run / s["image"]))
+            s["blobs"] = [b.as_dict() for b in find_color_blobs(img, args.color)]
     px, xy, idx = pairs(samples)
     print(f"{len(samples)} samples, {len(px)} with an object pixel")
     H, inliers = fit_homography(px, xy)
