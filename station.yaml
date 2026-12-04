@@ -9,7 +9,7 @@ drivers:
   system-info: true
   usb-video:
     enabled: true
-    resize_target: 224
+    resize_target: 480
     formats: []
     frame-skip: 0
     codec: vp8

@@ -22,6 +22,15 @@ Regenerate with `uv run python -m kiara.printables`. Detection of both PDFs was 
 | Chessboard square | _TBD mm_ |
 | Marker black square (each) | _TBD mm_ |
 
+## Cameras (Phase 0)
+
+| Role | Station camera id | USB unique id | Notes |
+|---|---|---|---|
+| **World** | `efd6933351072d2a8004e1cffb19adb3` | `0x11400002c7f4a60` | Faces the arm from the front, sees the whole table |
+| **Wrist** | `8a254c065fa9d880e991a116b63228cc` | `0x111…` | On the gripper, jaw tip visible at the bottom of the frame |
+
+Both are "KD-USB Cameras" (UVC 11391:19040). Station stored them at 298×224 (`resize_target: 224`). That's too coarse for calibration, so `resize_target` was raised to 480 (≈640×480). Intrinsics must be computed at the resolution the tools actually receive. If `resize_target` changes, recalibrate or scale K.
+
 ## Results
 
 Filled in as each phase completes: camera ids, resolution, RMS reprojection error, marker positions, extrinsics, hand-eye error.
