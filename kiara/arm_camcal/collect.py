@@ -90,6 +90,7 @@ def main() -> None:
 
     color = args.find or args.color
     detect = (lambda img: find_color_blobs(img, color)) if color else find_dark_blobs
+    detect_world = (lambda img: find_color_blobs(img, color, table_only=True)) if color else find_dark_blobs
     if args.find:
         servo = ServoLog()
         cur = center_over(arm, cam, detect, *search(arm, cam, detect), log=servo)
@@ -122,7 +123,7 @@ def main() -> None:
             # arm is now right above the object it just put down: where it appears in the wrist camera
             wrist_blobs = detect(cam.grab("wrist", settle_s=0.8))
             go_park(arm)
-            snap = snapshot(cam, run, i, detect)
+            snap = snapshot(cam, run, i, detect_world)
             st = placed["state_at_place"]
             row = {
                 "t": now(), "index": i,

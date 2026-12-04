@@ -108,7 +108,7 @@ def main() -> None:
     if args.color:
         for s in samples:
             img = cv2.imread(str(args.run / s["image"]))
-            s["blobs"] = [b.as_dict() for b in find_color_blobs(img, args.color)]
+            s["blobs"] = [b.as_dict() for b in find_color_blobs(img, args.color, table_only=True)]
     px, xy, idx = pairs(samples)
     print(f"{len(samples)} samples, {len(px)} with an object pixel")
     H, inliers = fit_homography(px, xy)
