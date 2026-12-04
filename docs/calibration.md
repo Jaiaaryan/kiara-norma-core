@@ -31,6 +31,24 @@ Regenerate with `uv run python -m kiara.printables`. Detection of both PDFs was 
 
 Both are "KD-USB Cameras" (UVC 11391:19040). Station stored them at 298×224 (`resize_target: 224`). That's too coarse for calibration, so `resize_target` was raised to 480 (≈640×480). Intrinsics must be computed at the resolution the tools actually receive. If `resize_target` changes, recalibrate or scale K.
 
+## Bridge: arm self-calibration of the world camera (before printouts)
+
+There are no printed targets yet, so the arm calibrates the world camera to the table plane itself:
+
+1. **Find:** `kiara/visual_servo/wrist_center.py`. Hovering at z 0.05 and then 0.04, the arm makes two 1.5 cm probe moves to measure how the object's wrist-camera pixel shifts per metre (the image Jacobian). It then steps until the object sits in the jaw gap. No camera calibration is needed.
+2. **Pick:** `kiara/manipulation/pick_place.py`. It approaches from the highest height that reaches the object (reach shrinks as the gripper rises: x ≤ 0.20 at z 0.08, ≤ 0.23 at z 0.05/0.06, ≤ 0.25 at z 0.02/0.03), lowers, closes, eases the grip by +0.02 and lifts.
+3. **Place on a grid:** 3×4 table points, x ∈ {0.13, 0.17, 0.21}, y ∈ {−0.09, −0.03, 0.03, 0.09}. Each sample records the arm's **measured** pose and motor steps at release.
+4. **Photograph:** the arm swings to PARK (0.02, 0.17, 0.08), out of the table view. The world camera detects the object (`kiara/detection/`).
+5. **Fit:** `kiara/arm_camcal/fit.py`. Fits a RANSAC homography from pixel to table (x, y) and reports residuals and leave-one-out error. Output goes to `calibration/world_table_homography.yaml`, plus `overlay.png` with a 5 cm grid drawn back onto the image.
+
+```bash
+uv run python -m kiara.arm_camcal.collect --find green           # find + full grid
+uv run python -m kiara.arm_camcal.collect --start 0.13 -0.09     # object already at a known point
+uv run python -m kiara.arm_camcal.fit data/arm_camcal/<run>
+```
+
+Limits: the mapping holds at the object's centroid height (about 1 cm), and arm accuracy is about 1–2 cm (upstream). It was fitted at the 298×224 frame size; if Station's `resize_target` changes, scale the pixel side or re-run.
+
 ## Results
 
 Filled in as each phase completes: camera ids, resolution, RMS reprojection error, marker positions, extrinsics, hand-eye error.
