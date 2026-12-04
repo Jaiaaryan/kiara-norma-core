@@ -47,6 +47,22 @@ def _go(arm: ArmClient, x: float, y: float, z: float, yaw: float) -> None:
         raise ArmError("motion_" + r["motion"]["status"], "servo move did not finish", r)
 
 
+# Viewpoints (x, y, z) scanned when the object is not in view: wide, high looks across the table.
+SEARCH_POINTS = [(0.16, 0.0, 0.10), (0.17, -0.08, 0.08), (0.17, 0.08, 0.08),
+                 (0.20, -0.05, 0.08), (0.20, 0.05, 0.08), (0.13, -0.10, 0.08), (0.13, 0.10, 0.08)]
+
+
+def search(arm: ArmClient, cam: CameraClient, detect: Detector, yaw: float = 0.0) -> tuple[float, float]:
+    """Visit viewpoints until the wrist camera sees the object; return that viewpoint's (x, y)."""
+    for x, y, z in SEARCH_POINTS:
+        if not arm.can_reach(Pose(x, y, z, yaw)):
+            continue
+        _go(arm, x, y, z, yaw)
+        if detect(cam.grab("wrist", settle_s=SETTLE_S)):
+            return x, y
+    raise ArmError("object_not_found", "the wrist camera did not see the object from any search viewpoint")
+
+
 def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y: float,
                 heights: tuple[float, ...] = (0.05, 0.04), yaw: float = 0.0,
                 log: ServoLog | None = None) -> tuple[float, float]:

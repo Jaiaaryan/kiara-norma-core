@@ -26,7 +26,7 @@ from kiara.config.settings import DATA_DIR, READY, TABLE_X, TABLE_Y
 from kiara.detection.color_objects import find_color_blobs
 from kiara.detection.dark_objects import draw, find_dark_blobs
 from kiara.manipulation.pick_place import go_park, pick, place
-from kiara.visual_servo.wrist_center import ServoLog, center_over
+from kiara.visual_servo.wrist_center import ServoLog, center_over, search
 
 SETTLE_S = 1.5
 
@@ -92,7 +92,7 @@ def main() -> None:
     detect = (lambda img: find_color_blobs(img, color)) if color else find_dark_blobs
     if args.find:
         servo = ServoLog()
-        cur = center_over(arm, cam, detect, READY.x, READY.y, log=servo)
+        cur = center_over(arm, cam, detect, *search(arm, cam, detect), log=servo)
         (run / "servo.json").write_text(json.dumps(servo.rows, indent=1))
         print(f"wrist camera centred on the {color} object at ({cur[0]:.3f}, {cur[1]:.3f})")
     else:
