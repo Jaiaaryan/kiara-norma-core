@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ElRobot Console</title>
+<style>
+  :root {
+    --bg: #f4f4f1; --panel: #ffffff; --ink: #1c1d1f; --muted: #6b6e73; --line: #e2e1dc;
+    --accent: #1f6f5c; --ok: #1f7a3d; --err: #b3261e; --run: #a86400; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121314; --panel: #1b1c1e; --ink: #e9e8e4; --muted: #9a9ca1; --line: #2c2e31;
+            --accent: #5cc5a7; --ok: #6fcf8a; --err: #ff8a80; --run: #f0b35a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .02em; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.live { background: var(--ok); }
+  main { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr); gap: 16px; padding: 16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 600px) { .cams { grid-template-columns: 1fr; } }
+  .cam { position: relative; }
+  .cam img { width: 100%; display: block; border-radius: 6px; background: #000; image-rendering: auto; aspect-ratio: 4/3; object-fit: contain; }
+  .cam .pin { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #ff3b30; border-radius: 50%; pointer-events: none; display: none; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: 12px; }
+  .row label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .readout { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+  .stack { display: grid; gap: 16px; align-content: start; }
+  table.kv { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+  table.kv td { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  table.kv td:first-child { color: var(--muted); width: 40%; }
+  .steps { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 8px; }
+  .steps div { text-align: center; font-family: var(--mono); font-size: 11px; padding: 4px 0; border: 1px solid var(--line); border-radius: 4px; }
+  .steps small { display: block; color: var(--muted); font-size: 10px; }
+  #calls { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; }
+  #calls li { border-bottom: 1px solid var(--line); padding: 8px 2px; }
+  #calls .head { display: flex; gap: 8px; align-items: baseline; }
+  #calls .tool { font-family: var(--mono); font-weight: 600; }
+  #calls .t, #calls .dur { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+  #calls .dur { margin-left: auto; }
+  .badge { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; padding: 1px 6px; border-radius: 999px; border: 1px solid currentColor; }
+  .badge.ok { color: var(--ok); } .badge.error { color: var(--err); } .badge.running { color: var(--run); }
+  details { margin-top: 4px; } summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  pre { margin: 4px 0 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+  .empty { color: var(--muted); font-size: 13px; padding: 8px 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ElRobot Console</h1>
+  <span class="meta"><span id="live" class="dot"></span><span id="livetxt">connecting…</span></span>
+  <span class="meta" id="calib"></span>
+</header>
+<main>
+  <section class="panel">
+    <h2>Cameras</h2>
+    <div class="cams">
+      <div class="cam"><img id="world" alt="world camera"><div class="pin" id="pin"></div></div>
+      <div class="cam"><img id="wrist" alt="wrist camera"></div>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="overlay" checked> detections + table grid</label>
+      <span>Click the world image to read a table point:</span>
+      <span class="readout" id="click">—</span>
+    </div>
+  </section>
+  <div class="stack">
+    <section class="panel">
+      <h2>Arm</h2>
+      <table class="kv" id="state"><tr><td>status</td><td>loading…</td></tr></table>
+      <div class="steps" id="steps"></div>
+    </section>
+    <section class="panel">
+      <h2>Tool calls (MCP)</h2>
+      <ul id="calls"><li class="empty">No tool calls yet. Ask the chat to look at the table.</li></ul>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const overlay = () => ($('overlay').checked ? 1 : 0);
+
+function feed(role, everyMs) {
+  const img = $(role);
+  const next = () => setTimeout(load, everyMs);
+  function load() { img.src = `/ui/frame/${role}.jpg?overlay=${overlay()}&t=${Date.now()}`; }
+  img.onload = next; img.onerror = () => setTimeout(load, 1500);
+  load();
+}
+feed('world', 250); feed('wrist', 250);
+
+$('world').addEventListener('click', async (e) => {
+  const img = e.currentTarget, r = img.getBoundingClientRect();
+  const u = (e.clientX - r.left) * img.naturalWidth / r.width, v = (e.clientY - r.top) * img.naturalHeight / r.height;
+  const pin = $('pin'); pin.style.left = (e.clientX - r.left) + 'px'; pin.style.top = (e.clientY - r.top) + 'px'; pin.style.display = 'block';
+  const res = await fetch(`/ui/pixel?u=${u}&v=${v}&w=${img.naturalWidth}&h=${img.naturalHeight}`).then(r => r.json());
+  $('click').textContent = res.calibrated ? `px (${u.toFixed(0)}, ${v.toFixed(0)}) → x ${res.x.toFixed(3)} m, y ${res.y.toFixed(3)} m`
+                                          : `px (${u.toFixed(0)}, ${v.toFixed(0)}) · not calibrated yet`;
+});
+
+const f3 = (n) => (n == null ? '—' : Number(n).toFixed(3));
+async function pollState() {
+  try {
+    const s = await fetch('/ui/state').then(r => r.json());
+    if (s.error) throw new Error(s.error);
+    const p = s.pose.position, rpy = s.pose.rpy;
+    $('state').innerHTML = `
+      <tr><td>tool point x / y / z</td><td>${f3(p.x)} / ${f3(p.y)} / ${f3(p.z)} m</td></tr>
+      <tr><td>roll / pitch / yaw</td><td>${f3(rpy.roll)} / ${f3(rpy.pitch)} / ${f3(rpy.yaw)}</td></tr>
+      <tr><td>gripper</td><td>${f3(s.gripper)} (0 closed … 1 open)</td></tr>
+      <tr><td>torque</td><td>${s.torque_enabled ? 'on' : 'off'}</td></tr>`;
+    $('steps').innerHTML = s.joints.map(j => `<div><small>M${j.motor}</small>${j.steps}</div>`).join('');
+    $('calib').textContent = s.calibrated
+      ? `table calibration: ${s.calibration.n_points} pts, ±${(s.calibration.leave_one_out_mm_mean ?? s.calibration.residual_mm_mean).toFixed(0)} mm`
+      : 'table calibration: not yet';
+  } catch (err) {
+    $('state').innerHTML = `<tr><td>status</td><td>${String(err.message || err)}</td></tr>`;
+  }
+  setTimeout(pollState, 1000);
+}
+pollState();
+
+const calls = new Map();
+function render(ev) {
+  const list = $('calls');
+  list.querySelector('.empty')?.remove();
+  let li = calls.get(ev.id);
+  if (!li) { li = document.createElement('li'); calls.set(ev.id, li); list.prepend(li); }
+  const body = ev.status === 'running' ? '' :
+    `<details><summary>${ev.error ? 'error' : 'result'}</summary><pre></pre></details>`;
+  li.innerHTML = `<div class="head"><span class="badge ${ev.status}">${ev.status}</span>
+      <span class="tool"></span><span class="t">${(ev.t || '').slice(11, 19)}</span>
+      <span class="dur">${ev.duration_ms != null ? ev.duration_ms + ' ms' : ''}</span></div>
+    <pre class="args"></pre>${body}`;
+  li.querySelector('.tool').textContent = ev.tool;
+  li.querySelector('.args').textContent = JSON.stringify(ev.args);
+  const pre = li.querySelector('details pre');
+  if (pre) pre.textContent = ev.error ? ev.error : JSON.stringify(ev.result, null, 2);
+}
+fetch('/ui/calls').then(r => r.json()).then(evs => evs.forEach(render));
+function connect() {
+  const es = new EventSource('/ui/events');
+  es.onopen = () => { $('live').classList.add('live'); $('livetxt').textContent = 'live'; };
+  es.onmessage = (m) => render(JSON.parse(m.data));
+  es.onerror = () => { $('live').classList.remove('live'); $('livetxt').textContent = 'reconnecting…'; };
+}
+connect();
+</script>
+</body>
+</html>
