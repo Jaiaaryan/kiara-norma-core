@@ -42,10 +42,18 @@ def _move(arm: ArmClient, p: Pose, log: StepLog, name: str) -> dict:
     return r
 
 
+def approach_z(arm: ArmClient, x: float, y: float, yaw: float = 0.0) -> float:
+    """Highest approach height up to PRE_Z that reaches (x, y); reach shrinks as the gripper rises."""
+    for z in (PRE_Z, 0.05, 0.04, 0.03):
+        if arm.can_reach(Pose(x, y, z, yaw)):
+            return z
+    raise ArmError("unreachable", f"no approach height reaches ({x:.3f}, {y:.3f})")
+
+
 def pick(arm: ArmClient, x: float, y: float, yaw: float = 0.0, log: StepLog | None = None) -> dict:
     """Pick a small object at table point (x, y). Returns {'gripped': bool, 'grip': opening, 'log': [...]}."""
     log = log or StepLog()
-    above, down = Pose(x, y, PRE_Z, yaw), Pose(x, y, GRIP_Z, yaw)
+    above, down = Pose(x, y, approach_z(arm, x, y, yaw), yaw), Pose(x, y, GRIP_Z, yaw)
     solve_all(arm, [above, down])
     log.add("open", arm.gripper(OPEN))
     _move(arm, above, log, "above_pick")
