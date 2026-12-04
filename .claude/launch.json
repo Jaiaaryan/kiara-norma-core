@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "station",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["scripts/run-station.sh"],
+      "port": 8889
+    }
+  ]
+}

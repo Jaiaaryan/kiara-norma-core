@@ -1,0 +1,4 @@
+vendor/
+station_data/
+*.log
+.DS_Store
