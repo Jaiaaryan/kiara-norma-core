@@ -2,8 +2,9 @@
 
     uv run python -m kiara.arm_camcal.fit data/arm_camcal/<run>
 
-Writes calibration/world_table_homography.yaml and <run>/overlay.png (a 5 cm grid drawn back onto the
-image). The mapping holds for points at the object's centroid height; it is the bridge until the
+Always writes <run>/homography.yaml and <run>/overlay.png (a 5 cm grid drawn back onto the image). The fit
+replaces calibration/world_table_homography.yaml only if it passes: at least MIN_POINTS points and every point
+within AGREE_MM of the map; the previous file is kept as world_table_homography.before.yaml. The mapping holds for points at the object's centroid height; it is the bridge until the
 chessboard + ArUco calibration (docs/PLAN.md phases 2-3) gives full intrinsics and extrinsics.
 """
 
@@ -21,6 +22,9 @@ from kiara.config.settings import CALIB_DIR
 from kiara.detection.color_objects import find_color_blobs
 
 STATIC_PX = 4.0  # a blob seen at the same pixel in most samples is scenery, not the object
+MIN_POINTS = 6
+AGREE_MM = 12.0  # worst point-to-map distance accepted (a released object shifts a few millimetres)
+TARGET = CALIB_DIR / "world_table_homography.yaml"
 
 
 def load(run: Path) -> list[dict]:
@@ -51,7 +55,7 @@ def pairs(samples: list[dict]) -> tuple[np.ndarray, np.ndarray, list[int]]:
     static = static_points(samples)
     px, xy, idx = [], [], []
     for s in samples:
-        p = object_pixel(s, static)
+        p = tuple(s["object_px"]) if s.get("object_px") else object_pixel(s, static)
         if p is None:
             continue
         pos = s["measured_pose"]["position"]
@@ -99,41 +103,60 @@ def overlay(img: np.ndarray, H: np.ndarray, step: float = 0.05) -> np.ndarray:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("run", type=Path)
-    ap.add_argument("--color", help="re-detect this colour in the saved world images (e.g. green)")
-    args = ap.parse_args()
-    samples = load(args.run)
-    if args.color:
+def fit_run(run: Path, color: str | None = None, install: bool = True) -> dict:
+    """Fit the run's samples; install the result as the calibration if it passes. Returns the summary."""
+    samples = load(run)
+    if color:  # re-detect in the saved images; the pixel chosen during the run is then ignored
         for s in samples:
-            img = cv2.imread(str(args.run / s["image"]))
-            s["blobs"] = [b.as_dict() for b in find_color_blobs(img, args.color, table_only=True)]
+            img = cv2.imread(str(run / s["image"]))
+            s["blobs"] = [b.as_dict() for b in find_color_blobs(img, color, table_only=True)]
+            s.pop("object_px", None)
     px, xy, idx = pairs(samples)
     print(f"{len(samples)} samples, {len(px)} with an object pixel")
+    if len(px) < 4:
+        return {"accepted": False, "reason": f"only {len(px)} points; a map needs 4, acceptance {MIN_POINTS}"}
     H, inliers = fit_homography(px, xy)
     loo = leave_one_out_mm(px[inliers], xy[inliers]) if inliers.sum() >= 5 else []
     resid = np.linalg.norm(apply(H, px) - xy, axis=1) * 1000
     for i, r, ok in zip(idx, resid, inliers):
         print(f"  sample {i:2d}: residual {r:5.1f} mm{'' if ok else '  (outlier)'}")
-    if loo:
-        print(f"leave-one-out error: mean {np.mean(loo):.1f} mm, max {np.max(loo):.1f} mm")
-    size = samples[0]["image_size"]
+    worst = float(resid[inliers].max())
     out = {
         "description": "pixel (u, v) -> arm table point (x, y) [m], world camera, object-centroid height",
-        "camera": "world", "image_size": size, "H_pixel_to_table": H.tolist(),
+        "camera": "world", "image_size": samples[0]["image_size"], "H_pixel_to_table": H.tolist(),
         "n_points": int(inliers.sum()), "residual_mm_mean": float(resid[inliers].mean()),
-        "leave_one_out_mm_mean": float(np.mean(loo)) if loo else None,
-        "source_run": str(args.run),
+        "residual_mm_max": worst, "leave_one_out_mm_mean": float(np.mean(loo)) if loo else None,
+        "leave_one_out_mm_max": float(np.max(loo)) if loo else None,
+        "table_extent_m": {"x": [float(xy[:, 0].min()), float(xy[:, 0].max())],
+                           "y": [float(xy[:, 1].min()), float(xy[:, 1].max())]},
+        "source_run": str(run),
     }
-    CALIB_DIR.mkdir(exist_ok=True)
-    (CALIB_DIR / "world_table_homography.yaml").write_text(yaml.safe_dump(out, sort_keys=False))
-    img = cv2.imread(str(args.run / samples[-1]["image"]))
-    ov = overlay(img, H)
+    (run / "homography.yaml").write_text(yaml.safe_dump(out, sort_keys=False))
+    ov = overlay(cv2.imread(str(run / samples[-1]["image"])), H)
     for (u, v), ok in zip(px, inliers):
         cv2.circle(ov, (int(u), int(v)), 3, (0, 255, 0) if ok else (0, 0, 255), -1)
-    cv2.imwrite(str(args.run / "overlay.png"), ov)
-    print(f"wrote {CALIB_DIR / 'world_table_homography.yaml'} and {args.run / 'overlay.png'}")
+    cv2.imwrite(str(run / "overlay.png"), ov)
+    if loo:
+        print(f"leave-one-out error: mean {np.mean(loo):.1f} mm, max {np.max(loo):.1f} mm")
+    if inliers.sum() < MIN_POINTS or worst > AGREE_MM:
+        reason = f"{int(inliers.sum())} points, worst {worst:.0f} mm (need >= {MIN_POINTS} and <= {AGREE_MM:.0f} mm)"
+        print(f"NOT installed: {reason}; kept {TARGET.name}. Candidate: {run / 'homography.yaml'}")
+        return {"accepted": False, "reason": reason, **out}
+    if install:
+        CALIB_DIR.mkdir(exist_ok=True)
+        if TARGET.exists():
+            TARGET.with_name("world_table_homography.before.yaml").write_text(TARGET.read_text())
+        TARGET.write_text(yaml.safe_dump(out, sort_keys=False))
+        print(f"installed {TARGET} ({int(inliers.sum())} points, worst {worst:.1f} mm)")
+    return {"accepted": True, **out}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run", type=Path)
+    ap.add_argument("--color", help="re-detect this colour in the saved world images (e.g. green)")
+    args = ap.parse_args()
+    raise SystemExit(0 if fit_run(args.run, args.color)["accepted"] else 1)
 
 
 if __name__ == "__main__":

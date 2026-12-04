@@ -1,0 +1,48 @@
+import numpy as np
+
+from kiara.arm_camcal import track
+from kiara.arm_camcal.fit import apply
+from kiara.manipulation.pick_place import GRASP_MIN, SQUEEZE, StepLog, grasp
+
+H_T2P = np.array([[-300.0, -900.0, 150.0], [-500.0, 40.0, 220.0], [-1.2, 0.1, 1.0]])  # table -> pixel
+
+
+def test_predict_needs_four_then_matches():
+    xy = [(0.12, -0.1), (0.12, 0.1), (0.22, -0.1), (0.22, 0.1), (0.17, 0.0)]
+    px = [tuple(p) for p in apply(H_T2P, np.array(xy))]
+    assert track.predict_pixel(px[:3], xy[:3], 0.15, 0.0) is None
+    u, v = track.predict_pixel(px, xy, 0.15, 0.05)
+    assert np.allclose((u, v), apply(H_T2P, np.array([[0.15, 0.05]]))[0], atol=0.5)
+
+
+def test_select_gates_far_blobs():
+    blobs = [{"u": 285.0, "v": 111.0, "area": 90}, {"u": 150.0, "v": 108.0, "area": 20}]
+    assert track.select(blobs, None, 298)["area"] == 90  # no prediction yet: largest
+    assert track.select(blobs, (152.0, 110.0), 298)["u"] == 150.0
+    assert track.select(blobs, (60.0, 60.0), 298) is None  # nothing near the prediction
+
+
+class FakeArm:
+    def __init__(self, stops_at):
+        self.stops_at, self.opening, self.sent = stops_at, 1.0, []
+
+    def gripper(self, g):
+        self.sent.append(g)
+        self.opening = max(g, self.stops_at)
+        return {"motion": {"status": "stalled" if g < self.stops_at else "succeeded"}}
+
+    def state(self):
+        return {"gripper": self.opening}
+
+
+def test_grasp_squeezes_when_holding():
+    arm = FakeArm(stops_at=0.19)
+    held, grip = grasp(arm, StepLog())
+    assert held and abs(grip - 0.19) < 1e-9
+    assert arm.sent == [0.0, 0.19 - SQUEEZE]  # presses further, never eases open
+
+
+def test_grasp_empty():
+    arm = FakeArm(stops_at=0.006)
+    held, _ = grasp(arm, StepLog())
+    assert not held and arm.sent == [0.0] and 0.006 < GRASP_MIN

@@ -52,3 +52,12 @@ Limits: the mapping holds at the object's centroid height (about 1 cm), and arm 
 ## Results
 
 Filled in as each phase completes: camera ids, resolution, RMS reprojection error, marker positions, extrinsics, hand-eye error.
+
+### Self-calibration v2 (hand-over, squeeze, gated detection, acceptance)
+
+- **Start by hand-over:** `uv run python -m kiara.arm_camcal.collect --handover --color green`. The arm lowers its open jaws to grip height at (0.17, 0). You stand the flat green block on the table between the fingertips and press Enter. No first pick to miss.
+- **Grip check:** the jaws close; if they stop at an opening of 0.04 or more (real grips stopped at about 0.19, empty at about 0.006), the object is held, and the jaws press 0.03 further. Easing them open dropped the block.
+- **Release:** at 1 cm above grip height, open to grip + 0.35, wait 0.4 s, then rise in straight 1 cm steps.
+- **Camera only watches:** the arm re-picks where it let go (its own position); the camera never steers it.
+- **Gated detection:** from the 4th sample on, a homography fitted to the samples so far predicts the object's pixel. Only a blob within 45 px (at 640 px width) of it counts; scenery such as the box label is ignored. The chosen pixel is stored per sample as `object_px`.
+- **Acceptance:** `fit.py` installs `calibration/world_table_homography.yaml` only with at least 6 points and every point within 12 mm of the map. The previous map is kept as `world_table_homography.before.yaml`. The candidate always goes to `<run>/homography.yaml` with `overlay.png`. The run fits itself at the end.
