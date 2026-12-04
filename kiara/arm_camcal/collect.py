@@ -30,8 +30,8 @@ from kiara.detection.color_objects import find_color_blobs
 from kiara.detection.dark_objects import draw, find_dark_blobs
 from kiara.arm_camcal import track
 from kiara.arm_camcal.fit import fit_run
-from kiara.manipulation.pick_place import (GRIP_Z, StepLog, _vertical, approach_z, go_park, grasp, pick,
-                                           place, solve_all)
+from kiara.manipulation.pick_place import (GRIP_Z, StepLog, _vertical, approach_z, go_park, go_ready, grasp, pick,
+                                           place, solve_all, travel)
 from kiara.visual_servo.wrist_center import ServoLog, center_over, search
 
 SETTLE_S = 1.5
@@ -77,7 +77,7 @@ def handover(arm: ArmClient, x: float, y: float) -> float | None:
     above = Pose(x, y, approach_z(arm, x, y))
     solve_all(arm, [above, Pose(x, y, GRIP_Z)])
     arm.gripper(1.0)
-    arm.move_to(above, execute=True)
+    travel(arm, above, log, "to_handover")
     _vertical(arm, x, y, above.z, GRIP_Z, 0.0, log, "down_handover")
     input(f"Jaws are open at ({x:.2f}, {y:.2f}). Stand the flat block on the table between the fingertips, "
           "hand clear. Press Enter to close...")
@@ -196,7 +196,7 @@ def main() -> None:
     finally:
         samples.close()
         try:
-            arm.move_to(READY, execute=True)
+            go_ready(arm)
         except ArmError as e:
             print(f"could not return to ready: {e}")
         print(f"object left at ({cur[0]:.3f}, {cur[1]:.3f}). samples: {run / 'samples.jsonl'}")

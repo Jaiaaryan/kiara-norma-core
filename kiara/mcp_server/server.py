@@ -163,12 +163,12 @@ def build_mcp() -> MCPServer:
     @mcp.tool(description=f"Move to the ready pose above the table ({READY.x}, {READY.y}, {READY.z}).")
     @recorded
     def home() -> dict[str, Any]:
-        return {"motion": _arm.move_to(READY, execute=True).get("motion")}
+        return {"motion": (pick_place.go_ready(_arm) or {}).get("motion")}
 
     @mcp.tool(description=f"Swing the arm aside ({PARK.x}, {PARK.y}, {PARK.z}) so the world camera sees the table.")
     @recorded
     def park() -> dict[str, Any]:
-        return {"motion": pick_place.go_park(_arm).get("motion")}
+        return {"motion": (pick_place.go_park(_arm) or {}).get("motion")}
 
     @mcp.resource("kiara://agents", name="Repo rules and arm safety (AGENTS.md)", mime_type="text/markdown")
     def agents_md() -> str:

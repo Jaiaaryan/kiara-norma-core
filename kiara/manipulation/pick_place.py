@@ -8,6 +8,7 @@ jaws sideways on the way, which knocked the released object over (seen on hardwa
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -23,6 +24,11 @@ DROP_Z = GRIP_Z + 0.010  # let go this high: lower drags the object, higher make
 RELEASE_EXTRA = 0.35  # open this much wider than the grip when letting go (full open sweeps the jaws)
 RELEASE_WAIT_S = 0.4  # let the object settle before the jaws rise
 STEP_Z = 0.01  # vertical leg step
+TRAVEL_ZS = (0.08, 0.07, 0.06, 0.05, 0.04)  # heights tried, highest first, for crossing the table
+STEP_XY = 0.02  # metres per waypoint when crossing the table
+# Long joint-space moves are not safe: each servo runs at its own speed, so the shoulder and elbow drop before the
+# base finishes turning and the jaws swing into the table (hit hard on hardware 2026-12-04, PARK -> next spot).
+# Every transfer is therefore: straight up, short steps along an arc around the base, straight down.
 
 
 @dataclass
@@ -57,7 +63,40 @@ def _vertical(arm: ArmClient, x: float, y: float, z_from: float, z_to: float, ya
     r: dict = {}
     for i in range(1, n + 1):
         r = _move(arm, Pose(x, y, z_from + (z_to - z_from) * i / n, yaw), log, f"{name}_{i}/{n}")
+        if z_to < z_from and r["motion"]["status"] == "stalled":  # touched something: never push on
+            log.add(f"{name}_contact", {"motion": {"status": "contact"}})
+            break
     return r
+
+
+def _arc(x0: float, y0: float, x1: float, y1: float) -> list[tuple[float, float]]:
+    """Waypoints from (x0, y0) to (x1, y1) interpolating radius and bearing around the base, <= STEP_XY apart."""
+    r0, r1 = math.hypot(x0, y0), math.hypot(x1, y1)
+    a0, a1 = math.atan2(y0, x0), math.atan2(y1, x1)
+    length = abs(r1 - r0) + max(r0, r1) * abs(a1 - a0)
+    n = max(1, math.ceil(length / STEP_XY))
+    return [((r0 + (r1 - r0) * k / n) * math.cos(a0 + (a1 - a0) * k / n),
+             (r0 + (r1 - r0) * k / n) * math.sin(a0 + (a1 - a0) * k / n)) for k in range(1, n + 1)]
+
+
+def travel(arm: ArmClient, to: Pose, log: StepLog, name: str) -> dict:
+    """Up, across (short arc steps), down. All waypoints are solved before anything moves."""
+    here = arm.state()["pose"]["position"]
+    hx, hy, hz = here["x"], here["y"], here["z"]
+    if math.hypot(to.x - hx, to.y - hy) < 0.005:
+        return _vertical(arm, to.x, to.y, hz, to.z, to.yaw, log, f"{name}_vert")
+    for tz in TRAVEL_ZS:
+        cz = tz  # crossing height; the last leg rises or lowers to to.z
+        path = [Pose(x, y, cz, to.yaw) for x, y in _arc(hx, hy, to.x, to.y)]
+        if all(arm.can_reach(p) for p in [Pose(hx, hy, cz, to.yaw), *path]):
+            break
+    else:
+        raise ArmError("unreachable", f"no safe travel height from ({hx:.3f}, {hy:.3f}) to ({to.x:.3f}, {to.y:.3f})")
+    if abs(cz - hz) > 0.002:
+        _vertical(arm, hx, hy, hz, cz, to.yaw, log, f"{name}_up" if cz > hz else f"{name}_settle")
+    for i, p in enumerate(path):
+        _move(arm, p, log, f"{name}_across_{i + 1}/{len(path)}")
+    return _vertical(arm, to.x, to.y, cz, to.z, to.yaw, log, f"{name}_down") if abs(cz - to.z) > 0.002 else {}
 
 
 def approach_z(arm: ArmClient, x: float, y: float, yaw: float = 0.0) -> float:
@@ -85,7 +124,7 @@ def pick(arm: ArmClient, x: float, y: float, yaw: float = 0.0, log: StepLog | No
     above, down = Pose(x, y, approach_z(arm, x, y, yaw), yaw), Pose(x, y, GRIP_Z, yaw)
     solve_all(arm, [above, down])
     log.add("open", arm.gripper(OPEN))
-    _move(arm, above, log, "above_pick")
+    travel(arm, above, log, "to_pick")
     _vertical(arm, x, y, above.z, down.z, yaw, log, "down_pick")
     gripped, grip = grasp(arm, log)
     _vertical(arm, x, y, down.z, above.z, yaw, log, "lift")
@@ -98,7 +137,7 @@ def place(arm: ArmClient, x: float, y: float, yaw: float = 0.0, grip: float = 0.
     log = log or StepLog()
     above, down = Pose(x, y, approach_z(arm, x, y, yaw), yaw), Pose(x, y, DROP_Z, yaw)
     solve_all(arm, [above, down])
-    _move(arm, above, log, "above_place")
+    travel(arm, above, log, "to_place")
     _vertical(arm, x, y, above.z, down.z, yaw, log, "down_place")
     at_place = arm.state()  # measured pose + motor steps while the object sits on the table
     log.add("release", arm.gripper(min(grip + RELEASE_EXTRA, OPEN)))
@@ -108,10 +147,9 @@ def place(arm: ArmClient, x: float, y: float, yaw: float = 0.0, grip: float = 0.
 
 
 def go_ready(arm: ArmClient) -> dict:
-    return arm.move_to(READY, execute=True)
+    return travel(arm, READY, StepLog(), "to_ready")
 
 
 def go_park(arm: ArmClient) -> dict:
-    """Swing out of the world camera's view of the table (via READY to keep the path predictable)."""
-    arm.move_to(READY, execute=True)
-    return arm.move_to(PARK, execute=True)
+    """Swing out of the world camera's view of the table: up, along an arc around the base, down."""
+    return travel(arm, PARK, StepLog(), "to_park")

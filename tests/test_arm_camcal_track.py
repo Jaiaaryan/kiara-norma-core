@@ -46,3 +46,12 @@ def test_grasp_empty():
     arm = FakeArm(stops_at=0.006)
     held, _ = grasp(arm, StepLog())
     assert not held and arm.sent == [0.0] and 0.006 < GRASP_MIN
+
+
+def test_arc_steps_are_short_and_stay_away_from_the_base():
+    import math
+    from kiara.manipulation.pick_place import STEP_XY, _arc
+    pts = [(0.02, 0.17)] + _arc(0.02, 0.17, 0.12, -0.12)  # PARK -> far right spot
+    assert np.allclose(pts[-1], (0.12, -0.12))
+    assert max(math.dist(a, b) for a, b in zip(pts, pts[1:])) <= STEP_XY + 1e-9
+    assert min(math.hypot(*p) for p in pts) >= min(math.hypot(0.02, 0.17), math.hypot(0.12, -0.12)) - 1e-9

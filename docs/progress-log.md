@@ -20,3 +20,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-04T21:49Z | P3-bridge | Run 20261204T214638Z (18-pt grid) in progress. Green detector missed the cap (S 45–130 vs threshold 70): threshold S≥45, H 40–95, world detections limited to the table mask; re-detection on all saved frames now finds exactly the cap | Samples 0–1 at (0.125,-0.123), (0.125,-0.061) → px (145,109), (159,105) | Detector fixed; fitter re-detects from saved images | (this commit) |
 | 2026-12-04T21:55Z | P6-7 | kiara-arm MCP server + web UI on :8030 (feeds, arm state, live tool-call timeline); read-only tools verified | | | (this commit) |
 | 2026-12-04T21:58Z | P1b | Self-calibration v2: hand-over start, squeeze-on-grip, 1 cm release, gated detection, 6-point/12 mm acceptance | | | (this commit) |
+| 2026-12-04T22:09Z | P1b | Fix arm hitting the table between spots: up / short arc steps / down transfers, stop descending on contact | | | (this commit) |
