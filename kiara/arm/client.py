@@ -72,6 +72,15 @@ class ArmClient:
             body["gripper"] = gripper
         return self._json(self.http.post(f"/arms/{self.arm_id}/move-to", json=body))
 
+    def can_reach(self, p: Pose) -> bool:
+        """Solve only: True when the pose is inside the motion box, reachable and collision-free."""
+        try:
+            return bool(self.move_to(p).get("reachable"))
+        except ArmError as e:
+            if e.code in ("unreachable", "collision", "outside_workspace"):
+                return False
+            raise
+
     def gripper(self, open_: float, speed: int = SPEED, accel: int = ACCEL) -> dict:
         return self._json(self.http.post(f"/arms/{self.arm_id}/gripper",
                                          json={"open": open_, "speed": min(speed, MAX_SPEED),

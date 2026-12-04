@@ -48,9 +48,13 @@ def _go(arm: ArmClient, x: float, y: float, z: float, yaw: float) -> None:
 
 
 def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y: float,
-                heights: tuple[float, ...] = (0.08, 0.05), yaw: float = 0.0,
+                heights: tuple[float, ...] = (0.05, 0.04), yaw: float = 0.0,
                 log: ServoLog | None = None) -> tuple[float, float]:
-    """Return the table point (x, y) under which the object sits, starting the search at (x, y)."""
+    """Return the table point (x, y) under which the object sits, starting the search at (x, y).
+
+    Lower hover heights reach further out (x 0.23 at z 0.05, 0.24 at z 0.04), so steps toward an
+    unreachable point are shortened to the reachable edge instead of failing.
+    """
     log = log or ServoLog()
     w = cam.grab("wrist").shape[1]
     ref_scale = w / 298.0  # REF_PX was measured on a 298-px-wide frame
@@ -58,25 +62,39 @@ def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y
     for z in heights:
         _go(arm, x, y, z, yaw)
         p0 = _see(cam, detect, ref_scale)
-        _go(arm, x + PROBE_M, y, z, yaw)
-        px = _see(cam, detect, ref_scale)
-        _go(arm, x, y + PROBE_M, z, yaw)
-        py = _see(cam, detect, ref_scale)
-        J = np.column_stack([(px - p0) / PROBE_M, (py - p0) / PROBE_M])  # pixels per metre
+        cols = []
+        for axis in (0, 1):
+            for d in (PROBE_M, -PROBE_M):  # probe away from the reach limit when +d is unreachable
+                q = [x, y]
+                q[axis] += d
+                if arm.can_reach(Pose(q[0], q[1], z, yaw)):
+                    break
+            else:
+                raise ArmError("servo_probe_unreachable", f"cannot probe axis {axis} at ({x:.3f}, {y:.3f}, {z})")
+            _go(arm, q[0], q[1], z, yaw)
+            cols.append((_see(cam, detect, ref_scale) - p0) / d)
+        J = np.column_stack(cols)  # pixels per metre of tool motion
         if abs(np.linalg.det(J)) < 1e3:
             raise ArmError("servo_degenerate", f"probe moves barely moved the image (J={J.tolist()})")
         _go(arm, x, y, z, yaw)
         p = p0
         for it in range(6):
             err = ref - p
-            log.rows.append({"z": z, "iter": it, "x": x, "y": y, "px": p.tolist(), "err_px": float(np.linalg.norm(err)),
-                             "J": J.tolist()})
+            log.rows.append({"z": z, "iter": it, "x": x, "y": y, "px": p.tolist(),
+                             "err_px": float(np.linalg.norm(err)), "J": J.tolist()})
             if np.linalg.norm(err) < TOL_PX:
                 break
             step = GAIN * np.linalg.solve(J, err)
             n = np.linalg.norm(step)
             if n > MAX_STEP_M:
                 step *= MAX_STEP_M / n
+            for _ in range(4):  # shorten toward the reachable edge
+                if arm.can_reach(Pose(x + float(step[0]), y + float(step[1]), z, yaw)):
+                    break
+                step *= 0.5
+            else:
+                log.rows.append({"z": z, "iter": it, "note": "at reach limit"})
+                break
             x, y = x + float(step[0]), y + float(step[1])
             _go(arm, x, y, z, yaw)
             p = _see(cam, detect, ref_scale)
