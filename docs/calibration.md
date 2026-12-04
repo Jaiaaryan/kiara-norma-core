@@ -61,3 +61,25 @@ Filled in as each phase completes: camera ids, resolution, RMS reprojection erro
 - **Camera only watches:** the arm re-picks where it let go (its own position); the camera never steers it.
 - **Gated detection:** from the 4th sample on, a homography fitted to the samples so far predicts the object's pixel. Only a blob within 45 px (at 640 px width) of it counts; scenery such as the box label is ignored. The chosen pixel is stored per sample as `object_px`.
 - **Acceptance:** `fit.py` installs `calibration/world_table_homography.yaml` only with at least 6 points and every point within 12 mm of the map. The previous map is kept as `world_table_homography.before.yaml`. The candidate always goes to `<run>/homography.yaml` with `overlay.png`. The run fits itself at the end.
+
+## Table markers seen by the world camera (2026-12-04)
+
+The four printed ArUco markers (DICT_4X4_50, ids 0–3, 80 mm) lie on the table and are detected in every world frame (298×224, about 20–30 px per marker). `kiara/markers/table_tags.py` fits all 16 corners jointly: one homography from image to table plane, plus each marker's position and turn, with every marker forced to be an 80 mm square.
+
+| Result | Value |
+|---|---|
+| Corner fit | 1.1–1.3 mm RMS |
+| Marker layout | rectangle 150 × 213 mm (0–1 150 mm, 0–2 213 mm, diagonals 256 / 263 mm), all markers within 1.5° of square |
+| Camera (from the homography, principal point at centre, no distortion) | f ≈ 144 px (about 92° horizontal FOV), 36 cm above the table, tilted 44° down |
+
+`kiara/markers/register.py` ties that plane to the arm frame with arm-placed cap samples. Only a rotation and offset (3 numbers) plus the cap's centroid height remain to solve. With the 2 samples from run 20261204T220229Z it gives:
+
+- arm base at pixel (166, 89), which matches the base in the image;
+- camera at about (0.50, −0.23, 0.36) in the arm frame;
+- marker centres at about 0 (0.37, −0.04), 1 (0.23, +0.01), 2 (0.29, −0.24), 3 (0.15, −0.19).
+
+Two samples 6 cm apart leave the rotation uncertain by several degrees, though. The overlay ([img/table_tags_overlay.png](img/table_tags_overlay.png)) shows the grid turned against the markers, so this is an estimate only. It is not installed as `world_table_homography.yaml`; that needs at least 3 samples within 12 mm. Re-run with more samples (or measured marker centres):
+
+    uv run python -m kiara.markers.register data/arm_camcal/<run> [<run> ...]
+
+Only marker 1 is within the arm's reach.

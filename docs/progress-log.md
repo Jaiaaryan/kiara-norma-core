@@ -21,3 +21,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-04T21:55Z | P6-7 | kiara-arm MCP server + web UI on :8030 (feeds, arm state, live tool-call timeline); read-only tools verified | | | (this commit) |
 | 2026-12-04T21:58Z | P1b | Self-calibration v2: hand-over start, squeeze-on-grip, 1 cm release, gated detection, 6-point/12 mm acceptance | | | (this commit) |
 | 2026-12-04T22:09Z | P1b | Fix arm hitting the table between spots: up / short arc steps / down transfers, stop descending on contact | | | (this commit) |
+| 2026-12-04T22:16Z | P3 | World camera: detect the 4 ArUco table markers, fit metric table plane + camera pose (f 144 px, 36 cm, 44 deg), register to arm (estimate), find_markers MCP tool | | | (this commit) |

@@ -125,6 +125,20 @@ def build_mcp() -> MCPServer:
             res.append(o)
         return {"calibrated": bool(_mapping), "objects": res}
 
+    @mcp.tool(description="ArUco table markers (DICT_4X4_50, 80 mm) in the world camera: pixel centres now, and their "
+                          "arm-frame x/y estimated in calibration/table_tags.yaml (if registered).")
+    @recorded
+    def find_markers() -> dict[str, Any]:
+        from kiara.markers.table_tags import detect
+        import yaml
+        img = _cam.grab("world")
+        dets = detect(img)
+        tags_file = REPO_ROOT / "calibration" / "table_tags.yaml"
+        known = yaml.safe_load(tags_file.read_text()).get("markers_arm_xy", {}) if tags_file.exists() else {}
+        return {"frame_size": [img.shape[1], img.shape[0]],
+                "markers": {i: {"pixel": [round(float(v), 1) for v in c.mean(0)], "arm_xy_estimate": known.get(i)}
+                            for i, c in sorted(dets.items())}}
+
     @mcp.tool(description="World-camera pixel (u, v) -> table point (x, y) in metres. Needs the table calibration.")
     @recorded
     def pixel_to_table(u: float, v: float) -> dict[str, Any]:
