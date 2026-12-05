@@ -42,6 +42,7 @@ Safety: one command at a time and wait for its result; on status 'stalled' or an
 before doing anything else; never retry a failed move in a loop. Tell the user what you are about to move."""
 
 _arm = ArmClient()
+LOOK_WIDTH = 1280
 _cam = CameraClient()
 _mapping = TableMapping.load()
 
@@ -106,8 +107,12 @@ def build_mcp() -> MCPServer:
             objects.append(o)
         if camera == "world" and _mapping:
             out = _mapping.draw_grid(out)
+        if out.shape[1] > LOOK_WIDTH:  # image for the chat is scaled down; pixels in the text stay full-frame
+            out = cv2.resize(out, (LOOK_WIDTH, round(out.shape[0] * LOOK_WIDTH / out.shape[1])),
+                             interpolation=cv2.INTER_AREA)
         ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        text = json.dumps({"camera": camera, "frame_size": [img.shape[1], img.shape[0]], "color": color,
+        text = json.dumps({"camera": camera, "frame_size": [img.shape[1], img.shape[0]],
+                           "image_scale": round(out.shape[1] / img.shape[1], 4), "color": color,
                            "calibrated": bool(_mapping), "objects": objects})
         return [types.ImageContent(type="image", data=base64.b64encode(jpg.tobytes()).decode(), mime_type="image/jpeg"),
                 types.TextContent(type="text", text=text)]

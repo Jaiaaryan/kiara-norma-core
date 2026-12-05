@@ -21,9 +21,11 @@ DICT = cv2.aruco.DICT_4X4_50
 MARKER_M = 0.080
 
 
-def detect(img: np.ndarray, upscale: int = 2) -> dict[int, np.ndarray]:
-    """Marker id -> 4x2 corner pixels (TL, TR, BR, BL of the printed marker), sub-pixel refined."""
+def detect(img: np.ndarray, upscale: int | None = None) -> dict[int, np.ndarray]:
+    """Marker id -> 4x2 corner pixels (TL, TR, BR, BL of the printed marker), sub-pixel refined.
+    Small frames (< 1000 px wide) are upscaled 2x first, which helps markers only ~20 px across."""
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    upscale = upscale or (2 if gray.shape[1] < 1000 else 1)
     big = cv2.resize(gray, None, fx=upscale, fy=upscale, interpolation=cv2.INTER_CUBIC)
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX

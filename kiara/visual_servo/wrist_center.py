@@ -18,7 +18,14 @@ from kiara.config.settings import Pose
 from kiara.detection.dark_objects import Blob
 
 # Pixel (298x224 frame) where an object held between the jaws appears: the jaw gap centre.
-REF_PX = (152.0, 165.0)
+REF_PX = (152.0, 165.0)  # jaw gap, measured on the 298x224 (4:3) frame
+
+
+def to_ref_frame(u: float, v: float, w: int, h: int) -> np.ndarray:
+    """Map a pixel of a w x h wrist frame into the 298x224 frame REF_PX was measured in. Wider (16:9) modes of
+    this camera show the same 4:3 picture plus extra columns on both sides, at the same scale."""
+    scale = h / 224.0
+    return np.array([(u - (w - h * 4 / 3) / 2) / scale, v / scale])
 PROBE_M = 0.015
 GAIN = 0.7
 MAX_STEP_M = 0.03
@@ -33,12 +40,12 @@ class ServoLog:
     rows: list[dict] = field(default_factory=list)
 
 
-def _see(cam: CameraClient, detect: Detector, ref_scale: float) -> np.ndarray:
+def _see(cam: CameraClient, detect: Detector, size: tuple[int, int]) -> np.ndarray:
     img = cam.grab("wrist", settle_s=SETTLE_S)
     blobs = detect(img)
     if not blobs:
         raise ArmError("object_lost", "the object is not visible in the wrist camera")
-    return np.array([blobs[0].u, blobs[0].v]) / ref_scale
+    return to_ref_frame(blobs[0].u, blobs[0].v, *size)
 
 
 def _go(arm: ArmClient, x: float, y: float, z: float, yaw: float) -> None:
@@ -72,12 +79,12 @@ def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y
     unreachable point are shortened to the reachable edge instead of failing.
     """
     log = log or ServoLog()
-    w = cam.grab("wrist").shape[1]
-    ref_scale = w / 298.0  # REF_PX was measured on a 298-px-wide frame
+    frame = cam.grab("wrist")
+    size = (frame.shape[1], frame.shape[0])
     ref = np.array(REF_PX)
     for z in heights:
         _go(arm, x, y, z, yaw)
-        p0 = _see(cam, detect, ref_scale)
+        p0 = _see(cam, detect, size)
         cols = []
         for axis in (0, 1):
             for d in (PROBE_M, -PROBE_M):  # probe away from the reach limit when +d is unreachable
@@ -88,7 +95,7 @@ def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y
             else:
                 raise ArmError("servo_probe_unreachable", f"cannot probe axis {axis} at ({x:.3f}, {y:.3f}, {z})")
             _go(arm, q[0], q[1], z, yaw)
-            cols.append((_see(cam, detect, ref_scale) - p0) / d)
+            cols.append((_see(cam, detect, size) - p0) / d)
         J = np.column_stack(cols)  # pixels per metre of tool motion
         if abs(np.linalg.det(J)) < 1e3:
             raise ArmError("servo_degenerate", f"probe moves barely moved the image (J={J.tolist()})")
@@ -115,7 +122,7 @@ def center_over(arm: ArmClient, cam: CameraClient, detect: Detector, x: float, y
             x, y = x + float(step[0]), y + float(step[1])
             _go(arm, x, y, z, yaw)
             try:
-                p = _see(cam, detect, ref_scale)
+                p = _see(cam, detect, size)
             except ArmError:  # hidden behind a jaw: go back to where it was last seen and stop here
                 x, y = last
                 _go(arm, x, y, z, yaw)

@@ -89,3 +89,18 @@ Camera ids follow the USB port. After a re-plug (2026-12-05) both changed; `Came
 ## Camera resolution (2026-12-05)
 
 Both cameras (0x11…, 0x12…) offer only raw modes (`420v`, `yuvs`), no MJPEG. The largest is 1920×1080 at 30 fps (16:9, crops the sensor); the largest 4:3 mode at 30 fps is 1440×1080 in `420v`. With `formats: []` Station took the lowest resolution at the highest fps (320×240) and resized it to 298×224. `station.yaml` now pins `1440x1080@30fps,420v` (fallbacks 1280×960 and 640×480) with `resize_target: 480`. Frames are now **640×480 at 30 fps**: same 4:3 view, about 2× the pixels per marker (an 80 mm marker is about 40–60 px wide). Everything pixel-based (marker fit, table map, wrist reference pixel) is redone at this size. Note: the `formats` entries must be objects (`- format: …`), not plain strings.
+
+### Best resolution: 1920×1080 (2026-12-05)
+
+At full size, 1440×1080 (4:3) and 1920×1080 (16:9) show the same scene at the same scale: an 80 mm marker is 133 px in both. The 16:9 mode adds 240 columns on each side, so it is strictly more view for the same detail. `station.yaml` now pins `1920x1080@30fps,420v` with `resize_target: 0` (no downscaling), with 1440×1080 and 1280×960 as fallbacks. The setting applies to both cameras.
+
+| Mode (full size) | API frames/s | JPEG | Station CPU |
+|---|---|---|---|
+| 1920×1080 | about 24 | about 150 KB | 50–65 % |
+| 1440×1080 | about 27 | about 110 KB | about 52 % |
+
+Code changes for the bigger frames:
+- marker detection upscales only frames under 1000 px wide;
+- the UI shows a 960 px copy;
+- `look` sends the chat a 1280 px image (pixel coordinates in its text stay full-frame);
+- the wrist reference pixel is mapped by `to_ref_frame()`, which handles both 4:3 and 16:9 frames.
