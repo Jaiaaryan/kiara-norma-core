@@ -55,3 +55,12 @@ def test_arc_steps_are_short_and_stay_away_from_the_base():
     assert np.allclose(pts[-1], (0.12, -0.12))
     assert max(math.dist(a, b) for a, b in zip(pts, pts[1:])) <= STEP_XY + 1e-9
     assert min(math.hypot(*p) for p in pts) >= min(math.hypot(0.02, 0.17), math.hypot(0.12, -0.12)) - 1e-9
+
+
+def test_vertical_legs_are_fine_near_the_table_and_coarse_above():
+    from kiara.manipulation.pick_place import _heights
+
+    assert _heights(0.06, 0.008) == [0.04, 0.03, 0.02, 0.01, 0.008]
+    assert _heights(0.008, 0.06) == [0.018, 0.028, 0.038, 0.058, 0.06]
+    assert _heights(0.047, 0.08) == [0.067, 0.08]
+    assert _heights(0.05, 0.05) == []

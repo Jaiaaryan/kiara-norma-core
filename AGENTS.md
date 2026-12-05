@@ -27,6 +27,7 @@ Taken from upstream `elrobot-ik-api/AGENTS.md`. They apply to scripts, MCP tools
 8. **Drive the follower only.**
 9. **Never calibrate servos or write EEPROM from code.** Calibration is done in the Station web UI.
 10. A person stays at the 12 V power switch during any execute.
+11. **Every command must write all 8 motors.** The IK service enables torque only on the motors a command writes, and each command first drops torque on the whole bus (seen 2026-12-05). A gripper-only command (`POST /gripper`, upstream MCP `set_gripper`) therefore lets the arm go limp and fall; an arm move without `gripper` lets the jaws go limp. Go through `kiara.arm.ArmClient`, which sends the jaw opening with every move and does jaw commands as a move to the present pose.
 
 ## Running things
 

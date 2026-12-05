@@ -13,19 +13,23 @@ import time
 from dataclasses import dataclass, field
 
 from kiara.arm.client import ArmClient, ArmError
-from kiara.config.settings import PARK, READY, Pose
+from kiara.config.settings import ACCEL, MAX_ACCEL, MAX_SPEED, PARK, READY, SPEED, Pose
 
 PRE_Z = 0.06  # approach height of the tool point above the table
 GRIP_Z = 0.008  # tool point (jaw tip edge) height when gripping a small object on the table
-OPEN = 1.0
+OPEN = 0.92  # fully open (1.0) drives the jaws against their stop and the servo strains (stalled, 2026-12-05)
 GRASP_MIN = 0.04  # jaws that stop at least this open (2 mm of 50) after a close are holding something
 SQUEEZE = 0.03  # then keep pressing this far past where the object stopped them (easing open dropped the block)
 DROP_Z = GRIP_Z + 0.010  # let go this high: lower drags the object, higher makes it bounce away
 RELEASE_EXTRA = 0.35  # open this much wider than the grip when letting go (full open sweeps the jaws)
 RELEASE_WAIT_S = 0.4  # let the object settle before the jaws rise
-STEP_Z = 0.01  # vertical leg step
+STEP_Z = 0.01  # vertical leg step near the table
+SLOW_Z = 0.03  # below this height: STEP_Z steps at the slow speed. At or above it: STEP_Z_HIGH steps at the fast speed
+STEP_Z_HIGH = 0.02
 TRAVEL_ZS = (0.08, 0.07, 0.06, 0.05, 0.04)  # heights tried, highest first, for crossing the table
-STEP_XY = 0.02  # metres per waypoint when crossing the table
+STEP_XY = 0.04  # metres per waypoint when crossing the table (at the fast speed)
+OFF_TARGET = 0.015  # metres: a move that stops ('stalled') further than this from its target is blocked, not just short
+CONTACT_Z = 0.006  # metres above the commanded height at which a stalled descent counts as touching something
 # Long joint-space moves are not safe: each servo runs at its own speed, so the shoulder and elbow drop before the
 # base finishes turning and the jaws swing into the table (hit hard on hardware 2026-12-04, PARK -> next spot).
 # Every transfer is therefore: straight up, short steps along an arc around the base, straight down.
@@ -48,24 +52,48 @@ def solve_all(arm: ArmClient, poses: list[Pose]) -> None:
             raise ArmError("unreachable", f"{p} is not reachable", r)
 
 
-def _move(arm: ArmClient, p: Pose, log: StepLog, name: str) -> dict:
-    r = log.add(name, arm.move_to(p, execute=True))
+def _move(arm: ArmClient, p: Pose, log: StepLog, name: str, fast: bool = False) -> dict:
+    """One executed move. fast: the upper speed limit, for legs well above the table. A 'stalled' move is accepted
+    when the tool point still ended within OFF_TARGET of the target (loaded servos stop a little short); further
+    off, something is in the way and the sequence stops."""
+    speed, accel = (MAX_SPEED, MAX_ACCEL) if fast else (SPEED, ACCEL)
+    r = log.add(name, arm.move_to(p, execute=True, speed=speed, accel=accel))
     status = r["motion"]["status"]
     if status in ("timeout", "unknown"):
         raise ArmError(f"motion_{status}", f"{name}: motion {status}; read the arm state before continuing", r)
+    if status == "stalled":
+        at = arm.state()["pose"]["position"]
+        r["off_m"] = math.dist((at["x"], at["y"], at["z"]), (p.x, p.y, p.z))
+        r["above_m"] = at["z"] - p.z
     return r
+
+
+def _heights(z_from: float, z_to: float) -> list[float]:
+    """Heights to pass through from z_from to z_to: STEP_Z_HIGH apart above SLOW_Z, STEP_Z apart below it."""
+    out, z, down = [], z_from, z_to < z_from
+    while abs(z_to - z) > 1e-9:
+        if down:
+            step = STEP_Z_HIGH if z - STEP_Z_HIGH >= SLOW_Z - 1e-9 else (z - SLOW_Z if z > SLOW_Z + 1e-9 else STEP_Z)
+            z = max(z_to, z - step)
+        else:
+            z = min(z_to, z + (STEP_Z if z < SLOW_Z - 1e-9 else STEP_Z_HIGH))
+        out.append(round(z, 6))
+    return out
 
 
 def _vertical(arm: ArmClient, x: float, y: float, z_from: float, z_to: float, yaw: float,
               log: StepLog, name: str) -> dict:
-    """Go from z_from to z_to at (x, y) in STEP_Z steps so the tool point stays on the vertical line."""
-    n = max(1, round(abs(z_to - z_from) / STEP_Z))
+    """Go from z_from to z_to at (x, y) in steps so the tool point stays on the vertical line."""
+    zs = _heights(z_from, z_to)
     r: dict = {}
-    for i in range(1, n + 1):
-        r = _move(arm, Pose(x, y, z_from + (z_to - z_from) * i / n, yaw), log, f"{name}_{i}/{n}")
-        if z_to < z_from and r["motion"]["status"] == "stalled":  # touched something: never push on
-            log.add(f"{name}_contact", {"motion": {"status": "contact"}})
-            break
+    for i, z in enumerate(zs, start=1):
+        r = _move(arm, Pose(x, y, z, yaw), log, f"{name}_{i}/{len(zs)}", fast=z >= SLOW_Z)
+        if r["motion"]["status"] == "stalled":
+            if z_to < z_from and r["above_m"] > CONTACT_Z:  # going down and held up: touched something, never push on
+                log.add(f"{name}_contact", {"motion": {"status": "contact"}})
+                break
+            if r["off_m"] > OFF_TARGET:
+                raise ArmError("blocked", f"{name}: stopped {r['off_m'] * 1000:.0f} mm from the target", r)
     return r
 
 
@@ -95,7 +123,9 @@ def travel(arm: ArmClient, to: Pose, log: StepLog, name: str) -> dict:
     if abs(cz - hz) > 0.002:
         _vertical(arm, hx, hy, hz, cz, to.yaw, log, f"{name}_up" if cz > hz else f"{name}_settle")
     for i, p in enumerate(path):
-        _move(arm, p, log, f"{name}_across_{i + 1}/{len(path)}")
+        r = _move(arm, p, log, f"{name}_across_{i + 1}/{len(path)}", fast=True)
+        if r["motion"]["status"] == "stalled" and r["off_m"] > OFF_TARGET:
+            raise ArmError("blocked", f"{name}: stopped {r['off_m'] * 1000:.0f} mm from the target", r)
     return _vertical(arm, to.x, to.y, cz, to.z, to.yaw, log, f"{name}_down") if abs(cz - to.z) > 0.002 else {}
 
 
