@@ -188,6 +188,7 @@
             <div class="row">
               <button id="measure">Measure grid from markers</button>
               <button id="findboard">Find chessboard on the table</button>
+              <button id="tablecam" title="Camera position from the chessboard and the markers as they lie now (the board may be partly covered). Fit and install afterwards: the mapping then also holds for points above the table.">Camera position from the table</button>
             </div>
           </li>
           <li id="t2">
@@ -456,6 +457,10 @@ $('findboard').onclick = async () => {
   const r = await call('/ui/teach/board', 'teachmsg');
   if (r) { $('teachmsg').textContent = `chessboard found: ${r.n_targets} of its corners are touch points`; picked = false; }
   pollTeach();
+};
+$('tablecam').onclick = async () => {
+  const r = await call('/ui/teach/camera', 'teachmsg');
+  if (r) $('teachmsg').textContent = r.message;
 };
 $('torqueoff').onclick = async () => {
   if (!confirm('Releasing torque lets the arm fall. Are you holding the arm?')) return;

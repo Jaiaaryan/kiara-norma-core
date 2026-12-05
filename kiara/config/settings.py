@@ -19,6 +19,14 @@ CAMERAS = {
     "wrist": os.environ.get("KIARA_WRIST_CAM", "aa4c8ea9314dc0a37e71742fe7c3d646"),
 }
 
+# World camera from a network stream instead of Station: a JPEG snapshot URL, e.g. the phone running "IP Webcam"
+# straight above the table in Bernd's rig, http://192.168.1.192:8080/shot.jpg. Empty = Station's world camera.
+# For an IP Webcam snapshot URL the MJPEG stream next to it (/video) is read; KIARA_WORLD_VIDEO_URL overrides that.
+# Calibration belongs to one camera: after switching, run `teach camera` and `teach fit` again.
+WORLD_URL = os.environ.get("KIARA_WORLD_URL", "")
+WORLD_VIDEO_URL = os.environ.get("KIARA_WORLD_VIDEO_URL", WORLD_URL.replace("/shot.jpg", "/video")
+                                 if WORLD_URL.endswith("/shot.jpg") else "")
+
 # Slow, safe motion near the table. Never exceed MAX_* from our code.
 SPEED, ACCEL = 200, 10
 MAX_SPEED, MAX_ACCEL = 1200, 60

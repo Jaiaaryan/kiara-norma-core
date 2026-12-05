@@ -248,6 +248,11 @@ def teach_board() -> dict:
     return _run(teach.measure_board)
 
 
+@router.post("/ui/teach/camera")
+def teach_camera(square_mm: float = 25.0) -> dict:
+    return _run(teach.measure_camera, square_mm)
+
+
 @router.post("/ui/teach/touch")
 def teach_touch(target: str) -> dict:
     return _run(teach.touch, target)

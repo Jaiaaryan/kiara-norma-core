@@ -212,3 +212,38 @@ The base cannot turn as far as the arm model says (something blocks it), so its 
 | rotation + offset + yaw scale 1.074 (installed) | 5.3 mm | 10.0 mm | 6.0 mm |
 
 **Drive to a point** tab in the console: click a spot on the world image (it shows the arm coordinates and whether the arm reaches it at the chosen height; nothing moves), choose the jaw-tip height, press *Drive there*. The arm goes up, across and down with a vertical gripper. *Lower to 1 cm here* brings the tip down over the same spot; *Park the arm aside* clears the view.
+
+## Parts taken from Bernd's branch: camera from the table, heights, pins, phone camera (2026-12-05)
+
+Source: `origin/beklein/pcb-bench-twin` (`sim/benchsim/topcam.py`, `vision.py`). That branch has no measured link from image to arm (arm bases are typed into a yaml, servo zeros are placeholders), so our taught grid → arm fit stays. Taken over:
+
+| Part | Where | Use |
+|---|---|---|
+| One-frame camera fit (chessboard + markers, joint) | `kiara/camcal/table_camera.py` | Camera position and, when it fits well enough, the lens |
+| Chessboard finder for a partly covered board | same, `find_checker` | The fit works with the arm and a PCB on the board |
+| Pose refresh from the markers in view | same, `TableCamera.pose` | `teach fit` uses the pose of the fit frame when the markers are seen |
+| Mapping at any height | `kiara/mapping/table_homography.py` (`z` argument, `top_view`) | Tops of objects, board surfaces |
+| Top view with mm grid, pad / pin / hole snapping | `kiara/detection/pins.py`, MCP `look_top`, `snap_to_pin` | Contacts on a board |
+| Network camera as world camera | `kiara/camera/client.py`, `KIARA_WORLD_URL` | His phone above the table |
+
+**Camera from the table.** Teach tab, *Camera position from the table*, or `uv run python -m kiara.markers.teach camera`. It needs at least 20 chessboard corners and 2 markers in view, writes `calibration/world_camera.yaml`, and puts the camera into the installed mapping. The grid, the touches and the table-level homography are not changed.
+
+Result on the Station world camera (frame in `data/calib/table_camera.jpg`, arm and HAT on the board, 37 of 54 corners found):
+
+| | |
+|---|---|
+| Fit | 1.4 px (board), 2.5 px (markers). Bernd's phone, straight down: 0.35 / 0.45 px |
+| Camera | 356 mm above the table, looking down 43°, 0.51 m in front of the base; horizontal field of view 108° |
+| Resolution on the table | 1.1 px/mm at the middle of the markers, 1.3 px/mm at the HAT |
+| Lens | not trusted (`lens_ok: false`, limit 0.8 px): only the camera position is used |
+| Check against the print (two markers per sheet, centres 148.5 mm apart) | markers 0–1: 148.3 mm, markers 2–3: 152.1 mm. The plain homography gives 148.5 and 149.0 mm |
+
+One flat target seen once at a slant does not pin this lens down: with the square scale or a second distortion term left free the same frame gives a camera 3 cm lower and markers 0–1 at 144.8 mm. The camera position is therefore good to about 3 cm. For a point 18 mm above the table that is about 2 mm; without the height the same point is 15 mm off.
+
+To get a trusted lens for this camera: Calibrate cameras tab, 10 or more board views of the world camera, *Calibrate* (writes `world_cam.yaml`), then *Camera position from the table* again. The mapping then casts every pixel through the lens model (`camera_model` in the mapping file).
+
+**Heights.** `TableMapping.pixel_to_table(u, v, z=...)`, MCP `pixel_to_table(u, v, height)`. With only the camera position the table point from the homography is pulled towards the point below the camera by z / camera height. Top view of the table through the installed mapping (5 cm grid in arm mm, +X up, +Y left): [img/top_view_table.png](img/top_view_table.png).
+
+**Pins.** MCP `look_top(x, y, size_mm, height_mm)` returns the board surface from straight above with a millimetre grid in arm coordinates and a list of pad-like features; `snap_to_pin(x, y, height_mm, radius_mm)` moves a coarse point to the nearest metal blob or hole. Checked on a drawn board (three pads 5 mm apart found and snapped to within 0.4 mm). On the real HAT with the Station camera it does not work: at 1.3 px/mm a 2.54 mm pin is 3 pixels and the feature list is noise ([img/top_view_hat_station_cam.png](img/top_view_hat_station_cam.png)). It needs about 4 px/mm, which is what the phone above the table gives.
+
+**Phone as world camera.** Set `KIARA_WORLD_URL=http://<phone>:8080/shot.jpg` before `bash scripts/run-mcp.sh` (IP Webcam app; the MJPEG stream `/video` next to it is read, the snapshot is the fallback). Empty means Station's world camera. Checked against a local stand-in server only: the phone at 192.168.1.192 was not reachable from this Mac (on 10.172.x) on 2026-12-05. After switching camera: *Camera position from the table*, then *Fit and install* (no new touches needed as long as the markers have not moved). A camera calibration made with another camera is ignored (`frames_from`).

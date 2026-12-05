@@ -47,6 +47,8 @@ Start them in that order. Each is a long-running process, so give each its own t
 - **Vertical gripper:** `rpy {roll: -1.5708, pitch: 0, yaw}`. Reach is about 0.20 m at z 0.05–0.08.
 - **Camera frames:** OpenCV convention (x right, y down, z forward). `T_base_cam` maps camera coordinates to the base frame. MuJoCo cameras look down −Z with Y up, so convert when exporting.
 - Calibration files: `calibration/{world,wrist}_cam.yaml` (intrinsics), `table_markers.yaml` (measured marker centres), `world_extrinsics.yaml` (`T_base_cam`), `wrist_handeye.yaml` (`T_tool_cam`).
+- In use now: `table_grid.yaml` (marker grid + touches), `world_table_homography.yaml` (pixel → arm; with `camera_centre` it also takes a height), `world_camera.yaml` (world camera from one frame of the table). See [docs/calibration.md](docs/calibration.md).
+- World camera from a network stream (phone with IP Webcam): `KIARA_WORLD_URL=http://<phone>:8080/shot.jpg`. Calibration belongs to one camera: after switching, run *Camera position from the table* and *Fit and install*.
 
 ## Code layout
 

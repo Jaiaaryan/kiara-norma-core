@@ -22,3 +22,8 @@ residual_mm_mean: 4.730218436852239
 residual_mm_max: 9.957629333008093
 leave_one_out_mm_mean: null
 source: calibration/table_grid.yaml
+camera_centre:
+- 0.512590920144765
+- -0.040462111475579265
+- 0.3561439496644712
+camera_pose_from: the camera calibration frame

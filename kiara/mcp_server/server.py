@@ -22,6 +22,7 @@ from kiara.arm.client import ArmClient, ArmError
 from kiara.camera.client import CameraClient
 from kiara.config.settings import PARK, READY, REPO_ROOT, Pose
 from kiara.detection.color_objects import COLORS, find_color_blobs
+from kiara.detection import pins
 from kiara.detection.dark_objects import draw, find_dark_blobs
 from kiara.manipulation import pick_place
 from kiara.mapping.table_homography import TableMapping
@@ -39,6 +40,10 @@ Workflow: call look('world') to see the table (objects are listed with pixel and
 then decide. Moves are solve-only unless execute=true: solve first, execute when the user asked for motion.
 pick(x, y) and place(x, y) run complete, checked top-down sequences. home() returns to the ready pose; park()
 swings the arm aside so the world camera sees the whole table.
+Things above the table (the top of an object, a board's pads and pins): pass their height, or the point comes
+out where the line of sight meets the table. look_top(x, y, size_mm, height_mm) shows that plane from straight above
+with a millimetre grid in arm coordinates; read the contact's x, y off it, then snap_to_pin refines it to the pad,
+pin or hole centre.
 Safety: one command at a time and wait for its result; on status 'stalled' or an error, stop and look at a camera
 before doing anything else; never retry a failed move in a loop. Tell the user what you are about to move."""
 
@@ -52,6 +57,22 @@ def _detect(img, color: str):
     blobs = find_dark_blobs(img) if color == "dark" else find_color_blobs(img, color, table_only=True)
     view = world_view(img)
     return [b for b in blobs if view.inside(b.u, b.v)] if view else blobs
+
+
+def _need_mapping(height: float = 0.0) -> TableMapping:
+    m = TableMapping.load()  # read each time: the mapping is re-taught while this server runs
+    if not m:
+        raise ArmError("not_calibrated", "no calibration/world_table_homography.yaml yet")
+    if height and not m.height_aware:
+        raise ArmError("not_calibrated", "the mapping holds at table level only: run 'Camera position from the "
+                                         "table' and 'Fit and install' in the Teach tab")
+    return m
+
+
+def _top(x: float, y: float, size_mm: float, height_mm: float):
+    m = _need_mapping(height_mm)
+    img = _cam.grab("world")
+    return m.top_view(img, x, y, min(max(size_mm, 10.0), 200.0) / 1000, height_mm / 1000), img, m
 
 
 def recorded(fn):
@@ -149,14 +170,36 @@ def build_mcp() -> MCPServer:
                 "markers": {i: {"pixel": [round(float(v), 1) for v in c.mean(0)], "arm_xy_estimate": known.get(i)}
                             for i, c in sorted(dets.items())}}
 
-    @mcp.tool(description="World-camera pixel (u, v) -> table point (x, y) in metres. Needs the table calibration.")
+    @mcp.tool(description="World-camera pixel (u, v) -> point (x, y) in metres. height = how far above the table "
+                          "the thing seen at that pixel is (0 = on the table). Needs the table calibration.")
     @recorded
-    def pixel_to_table(u: float, v: float) -> dict[str, Any]:
-        _mapping = TableMapping.load()
-        if not _mapping:
-            raise ArmError("not_calibrated", "no calibration/world_table_homography.yaml yet")
-        x, y = _mapping.pixel_to_table(u, v)
-        return {"x": round(x, 4), "y": round(y, 4), "fitted_frame_size": list(_mapping.size)}
+    def pixel_to_table(u: float, v: float, height: float = 0.0) -> dict[str, Any]:
+        x, y = _need_mapping(height).pixel_to_table(u, v, z=height)
+        return {"x": round(x, 4), "y": round(y, 4), "height": height}
+
+    @mcp.tool(structured_output=False, description=(
+        "The square of side size_mm around arm point (x, y) on the plane height_mm above the table (a board's top "
+        "surface), seen from straight above in the world camera, with a grid labelled in arm millimetres: x along "
+        "the left edge growing upwards, y along the top edge growing to the left. Also lists pad-like features "
+        "(bright metal, dark holes) with arm x, y in metres. camera_px_per_mm says how fine the camera really sees."))
+    @recorded
+    def look_top(x: float, y: float, size_mm: float = 60.0, height_mm: float = 0.0) -> list:
+        view, img, m = _top(x, y, size_mm, height_mm)
+        ok, jpg = cv2.imencode(".jpg", pins.draw_grid(view), [cv2.IMWRITE_JPEG_QUALITY, 90])
+        a, b = m.table_to_pixels([[x, y], [x + 0.01, y]], (img.shape[1], img.shape[0]), height_mm / 1000)
+        text = json.dumps({"x_mm": [round((view.x_top - size_mm / 1000) * 1000, 1), round(view.x_top * 1000, 1)],
+                           "y_mm": [round((view.y_left - size_mm / 1000) * 1000, 1), round(view.y_left * 1000, 1)],
+                           "height_mm": height_mm, "camera_px_per_mm": round(float(((a - b) ** 2).sum() ** 0.5) / 10, 2),
+                           "features": pins.features(view)})
+        return [types.ImageContent(type="image", data=base64.b64encode(jpg.tobytes()).decode(), mime_type="image/jpeg"),
+                types.TextContent(type="text", text=text)]
+
+    @mcp.tool(description="Refine a coarse arm point (x, y) on the plane height_mm above the table to the centre of "
+                          "the nearest pad, pin or screw head (bright metal) or socket hole (dark) within radius_mm.")
+    @recorded
+    def snap_to_pin(x: float, y: float, height_mm: float = 0.0, radius_mm: float = 2.0) -> dict[str, Any]:
+        view, _, _ = _top(x, y, max(20.0, 4 * radius_mm), height_mm)
+        return pins.snap(view, x, y, radius_mm)
 
     @mcp.tool(description="Vertical-gripper move of the tool point to (x, y, z) with jaw yaw. Solve-only unless "
                           "execute=true. Returns reachability and, when executed, the motion status.")

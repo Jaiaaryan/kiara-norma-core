@@ -51,3 +51,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T14:24Z | P8 | Speed is a number box in the Drive tab, 200 to 1200 (acceleration follows at speed / 20) | | | (this commit) |
 | 2026-12-05T14:27Z | P8 | Fix console buttons: the page's request helper was cut out by the speed-box edit | | | (this commit) |
 | 2026-12-05T14:37Z | P3 | Work-area view is flattened to a top-down picture that fills the panel; clicks map back through it | | | (this commit) |
+| 2026-12-05T16:30Z | calibration | Parts from Bernd's branch: camera from one table frame (position used for heights; lens not trusted on the Station camera, 1.4/2.5 px), partly covered chessboard finder, mapping at any height, top view + pin snapping (MCP look_top, snap_to_pin), world camera from a network stream (KIARA_WORLD_URL) | | | (this commit) |

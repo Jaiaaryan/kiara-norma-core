@@ -5,6 +5,7 @@
     uv run python -m kiara.markers.teach touch --marker 1 --corner 3   # ... on a corner of its black square
     uv run python -m kiara.markers.teach touch --grid 0.10 -0.05   # ... or on any point with known grid x y (m)
     uv run python -m kiara.markers.teach fit                # grid -> arm; installs the world camera's table mapping
+    uv run python -m kiara.markers.teach camera             # camera position from the chessboard + markers (heights)
     uv run python -m kiara.markers.teach point pad_a        # name the spot the tool tip is on now
     uv run python -m kiara.markers.teach points             # list named points
     uv run python -m kiara.markers.teach clear              # forget the taught samples
@@ -21,11 +22,13 @@ import argparse
 from datetime import datetime, timezone
 
 import cv2
+import numpy as np
 import yaml
 
 from kiara.arm.client import ArmClient, ArmError
 from kiara.camera.client import CameraClient
-from kiara.config.settings import REPO_ROOT
+from kiara.camcal import table_camera
+from kiara.config.settings import CALIB_DIR, DATA_DIR, REPO_ROOT, WORLD_URL
 from kiara.mapping.table_homography import DEFAULT_PATH as H_FILE
 from kiara.markers.grid import GRID_FILE, Grid, draw
 from kiara.markers.table_tags import detect, fit_plane
@@ -117,6 +120,71 @@ def measure_grid(reset: bool = False) -> dict:
             "board": board}
 
 
+def measure_camera(square_mm: float = 25.0, img=None) -> dict:
+    """World camera lens and position from one frame of the chessboard and the markers on the table (the board may
+    be partly covered). Writes calibration/world_camera.yaml and puts the camera into the installed table mapping,
+    which then also maps points above the table; fit() does the same from then on. The grid, its touches and the
+    mapping's table-level homography are left alone.
+    With calibration/world_cam.yaml (multi-view intrinsics at this frame size) its lens is kept.
+    img: a stored world frame to use instead of a fresh one."""
+    img = CameraClient().grab("world") if img is None else img
+    lens, f = None, CALIB_DIR / "world_cam.yaml"
+    if f.exists():
+        d = yaml.safe_load(f.read_text())
+        if list(d["image_size"]) == [img.shape[1], img.shape[0]]:
+            lens = (np.array(d["K"]), np.array(d["dist"]))
+    try:
+        cam = table_camera.fit(img, square_mm / 1000, lens=lens)
+    except ValueError as e:
+        raise TeachError(str(e)) from e
+    cam.meta["frames_from"] = WORLD_URL or "station"
+    cam.save()
+    (DATA_DIR / "calib").mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(DATA_DIR / "calib" / "table_camera.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    out = dict(cam.meta)
+    grid = Grid.load()
+    if grid:  # how far the camera model's marker layout is from the grid's (homography) one
+        out["layout_vs_grid_mm"] = {i: round(float(np.linalg.norm(np.subtract(m["center"], grid.markers[i]["center"]))
+                                                   * 1000), 1) for i, m in cam.markers.items() if i in grid.markers}
+    out["installed"] = False
+    if grid and grid.registration and H_FILE.exists():
+        d = yaml.safe_load(H_FILE.read_text())
+        # the stored fit must be the installed one (touches since the last install change it)
+        if (d.get("n_points"), d.get("yaw_scale", 1.0)) == (grid.registration["n_samples"], grid.registration.get("yaw_scale", 1.0)) \
+                and list(d["image_size"]) == [img.shape[1], img.shape[0]]:
+            d = {k: v for k, v in d.items() if k not in ("camera_centre", "camera_pose_from", "camera_model")}
+            H_FILE.write_text(yaml.safe_dump(d | _camera_block(grid, grid.registration, img, table_camera.detect(img)),
+                                             sort_keys=False))
+            out["installed"] = True
+    out["message"] = (f"camera {cam.meta['centre_m'][2] * 1000:.0f} mm above the table, looking down "
+                      f"{cam.meta['tilt_below_horizon_deg']:.0f} deg; fit {cam.meta['rms_checker_px']:.1f} px (board, "
+                      f"{cam.meta['checker_corners']} corners) / {cam.meta['rms_markers_px']:.1f} px (markers); lens from "
+                      f"{cam.meta['lens']}, " + ("used for every pixel" if cam.meta["lens_ok"] else
+                                                   "not trusted: only the camera's position is used (heights)")
+                      + (". The table mapping now takes heights." if out["installed"]
+                         else ". Fit and install to put it into the table mapping."))
+    return out
+
+
+def _camera_block(grid: Grid, reg: dict, img, dets) -> dict:
+    """The calibrated camera in the frame of the installed mapping (arm frame with true bearings), for points above
+    the table. Its pose is refreshed from the markers in this frame when they are seen."""
+    cam = table_camera.TableCamera.load()
+    if (cam is None or tuple(cam.image_size) != (img.shape[1], img.shape[0])
+            or cam.meta.get("frames_from") != (WORLD_URL or "station")):  # another camera's calibration
+        return {}
+    R, t, used = cam.pose(dets, {i: grid.corners(i) for i in grid.markers})
+    Rr, tr = np.eye(3), np.r_[reg["t"], 0.0]
+    Rr[:2, :2] = reg["R"]
+    Ra = R @ Rr.T  # x_cam = R X_grid + t and X_arm = Rr X_grid + tr
+    ta = t - Ra @ tr
+    out = {"camera_centre": [float(v) for v in -Ra.T @ ta],
+           "camera_pose_from": f"markers {used} in the fit frame" if used else "the camera calibration frame"}
+    if cam.meta.get("lens_ok"):
+        out["camera_model"] = {"K": cam.K.tolist(), "dist": cam.dist.tolist(), "R": Ra.tolist(), "t": ta.tolist()}
+    return out
+
+
 def _refit(grid: Grid) -> None:
     """Keep the stored fit and its residuals in step with the touches (the mapping file is only written by fit)."""
     if len(grid.samples) >= 2:
@@ -184,7 +252,8 @@ def fit(H_pixel_grid=None) -> dict:
                           f"within {AGREE_MM:.0f} mm (have {reg['n_samples']}, rms {rms:.1f}, worst {worst:.1f} mm)")
         return out
     img = CameraClient().grab("world")
-    dets = detect(img) if H_pixel_grid is None else {}
+    seen = detect(img)
+    dets = seen if H_pixel_grid is None else {}
     try:
         H = grid.pixel_to_arm(dets, H_pixel_grid)
     except ValueError as e:
@@ -198,8 +267,9 @@ def fit(H_pixel_grid=None) -> dict:
         "yaw_scale": reg.get("yaw_scale", 1.0),
         "n_points": reg["n_samples"], "model": reg["model"], "residual_mm_rms": rms,
         "residual_mm_mean": sum(reg["residual_mm"]) / reg["n_samples"],
-        "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": f"calibration/{GRID_FILE.name}"},
-        sort_keys=False))
+        "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": f"calibration/{GRID_FILE.name}",
+        "frames_from": WORLD_URL or "station"}
+        | _camera_block(grid, reg, img, seen), sort_keys=False))
     if dets:
         _overlay(grid, img, dets)
     out |= {"installed": True, "message": f"installed {H_FILE.name}: {reg['model']} fit of {reg['n_samples']} touches, "
@@ -240,13 +310,14 @@ def status() -> dict:
     if grid is None:
         return {"grid": False}
     res = dict(zip((s["label"] for s in grid.samples), grid.registration.get("residual_mm") or []))
+    cam = table_camera.TableCamera.load()
     done = {s.get("target") for s in grid.samples}
     targets = [t | {"state": "touched" if t["id"] in done else "skipped" if t["id"] in grid.skipped else "todo",
                     "residual_mm": res.get(t["label"]) if t["id"] in done else None} for t in grid.targets()]
     return {"grid": True, "markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "samples": grid.samples,
             "board": bool(grid.board), "targets": targets, "next": next((t["id"] for t in targets if t["state"] == "todo"), None),
             "registration": grid.registration, "points": grid.points, "roi": grid.roi_box(),
-            "installed": H_FILE.exists(), "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM, "rms_mm": RMS_MM}
+            "installed": H_FILE.exists(), "camera": cam.meta if cam else None, "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM, "rms_mm": RMS_MM}
 
 
 def main() -> None:
@@ -259,6 +330,7 @@ def main() -> None:
     t.add_argument("--corner", type=int, choices=[1, 2, 3, 4], help="with --marker: that corner of its black square")
     t.add_argument("--grid", type=float, nargs=2, metavar=("X", "Y"), help="the tool tip is on this grid point (m)")
     sub.add_parser("fit")
+    sub.add_parser("camera").add_argument("--square-mm", type=float, default=25.0, help="measured chessboard square")
     sub.add_parser("point").add_argument("name")
     sub.add_parser("points")
     sub.add_parser("clear")
@@ -283,6 +355,11 @@ def main() -> None:
             for s in r["samples"]:
                 print(f"  {s['label']:<22} residual {s['residual_mm']:5.1f} mm")
             print(f"arm/grid size ratio {r['scale']:.3f}\n{r['message']}")
+        elif args.cmd == "camera":
+            r = measure_camera(args.square_mm)
+            print(r["message"])
+            print(f"  markers of one sheet {r['sheet_pair_mm']} mm apart (printed {r['sheet_pair_printed_mm']:g}); "
+                  f"marker centres vs the grid: {r.get('layout_vs_grid_mm')} mm; {r['px_per_mm_table']} px/mm on the table")
         elif args.cmd == "point":
             r = add_point(args.name)
             print(f"{r['name']}: grid ({r['grid'][0]:+.3f}, {r['grid'][1]:+.3f})  "
