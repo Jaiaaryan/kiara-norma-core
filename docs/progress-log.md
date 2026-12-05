@@ -25,3 +25,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T10:08Z | P0 | Cameras re-plugged: new ids; CameraClient re-resolves roles (world = most table markers) | | | (this commit) |
 | 2026-12-05T10:09Z | P0 | station.yaml: ask cameras for their largest mode (Station default picked lowest resolution at max fps -> 298x224); needs Station restart | | | (this commit) |
 | 2026-12-05T10:10Z | P0 | station.yaml: formats entries are {format: ...} objects (Station config schema) | | | (this commit) |
+| 2026-12-05T10:12Z | P0 | Cameras now 640x480@30 (pinned 1440x1080 420v, full 4:3 view); Station restarted | | | (this commit) |

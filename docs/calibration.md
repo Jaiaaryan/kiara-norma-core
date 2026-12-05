@@ -85,3 +85,7 @@ Two samples 6 cm apart leave the rotation uncertain by several degrees, though. 
 Only marker 1 is within the arm's reach.
 
 Camera ids follow the USB port. After a re-plug (2026-12-05) both changed; `CameraClient` now re-resolves roles by itself when an id disappears: the camera seeing the most table markers is the world camera.
+
+## Camera resolution (2026-12-05)
+
+Both cameras (0x11…, 0x12…) offer only raw modes (`420v`, `yuvs`), no MJPEG. The largest is 1920×1080 at 30 fps (16:9, crops the sensor); the largest 4:3 mode at 30 fps is 1440×1080 in `420v`. With `formats: []` Station took the lowest resolution at the highest fps (320×240) and resized it to 298×224. `station.yaml` now pins `1440x1080@30fps,420v` (fallbacks 1280×960 and 640×480) with `resize_target: 480`. Frames are now **640×480 at 30 fps**: same 4:3 view, about 2× the pixels per marker (an 80 mm marker is about 40–60 px wide). Everything pixel-based (marker fit, table map, wrist reference pixel) is redone at this size. Note: the `formats` entries must be objects (`- format: …`), not plain strings.
