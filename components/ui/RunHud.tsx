@@ -55,7 +55,7 @@ export function RunHud({ shift = true }: { shift?: boolean }) {
         <div className="flex items-center gap-3 text-[11px] whitespace-nowrap">
           {loop.running && (
             <span className="t-label">
-              Loop · v{it?.version ?? 1} · {phase?.label ?? loop.phase}
+              {loop.workflow === "vibe" ? "Vibe" : "Relay repair"}{it?.deployed ? ` · v${it.version}` : ""} · {phase?.label ?? loop.phase}
             </span>
           )}
           {running && (

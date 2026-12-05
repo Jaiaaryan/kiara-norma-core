@@ -1,6 +1,6 @@
 {
  "id": "automation_hat",
- "name": "Pimoroni Automation HAT on Raspberry Pi",
+ "name": "Pimoroni Automation HAT on Raspberry Pi Zero W",
  "size": [
   65.0,
   56.0
@@ -9,7 +9,7 @@
  "soldermask": "#0c0c0e",
  "silk": "#f4f4f0",
  "finish": "gold",
- "stack_below": 12.4,
+ "stack_below": 14.0,
  "ground_clip": "T1.10",
  "components": [
   {
@@ -519,21 +519,54 @@
    "radius": 1.4
   },
   {
-   "ref": "PI",
-   "type": "pi_pcb",
+   "ref": "HOLDER",
+   "type": "printed_holder",
    "pos": [
-    42.5,
+    32.5,
     28.0
    ],
    "rot": 0,
    "size": [
-    85.0,
+    65.0,
     56.0,
-    1.4
+    2.0
    ],
-   "z0": -14.0,
+   "z0": -15.6,
+   "color": "#8e949a",
+   "label": "printed holder"
+  },
+  {
+   "ref": "HOLDRISE",
+   "type": "printed_holder",
+   "pos": [
+    32.5,
+    43.5
+   ],
+   "rot": 0,
+   "size": [
+    61.0,
+    23.0,
+    12.0
+   ],
+   "z0": -13.6,
+   "color": "#8e949a"
+  },
+  {
+   "ref": "PI",
+   "type": "pi_pcb",
+   "pos": [
+    32.5,
+    15.0
+   ],
+   "rot": 0,
+   "size": [
+    65.0,
+    30.0,
+    1.0
+   ],
+   "z0": -13.6,
    "color": "#1f6b3a",
-   "label": "Raspberry Pi"
+   "label": "Raspberry Pi Zero W v1.1"
   },
   {
    "ref": "PIHDR",
@@ -552,49 +585,98 @@
    "color": "#141414"
   },
   {
-   "ref": "PIUSB1",
-   "type": "usb_a_stack",
+   "ref": "PISOC",
+   "type": "soc",
    "pos": [
-    79.25,
-    47.0
+    31.0,
+    17.0
    ],
    "rot": 0,
    "size": [
-    17.5,
-    13.3,
-    16.0
+    12.0,
+    12.0,
+    1.2
+   ],
+   "z0": -12.6,
+   "color": "#2a2a2c",
+   "label": "BCM2835"
+  },
+  {
+   "ref": "PISD",
+   "type": "microsd",
+   "pos": [
+    7.0,
+    13.1
+   ],
+   "rot": 0,
+   "size": [
+    12.0,
+    11.5,
+    1.3
    ],
    "z0": -12.6,
    "color": "#c9cacc"
   },
   {
-   "ref": "PIUSB2",
-   "type": "usb_a_stack",
+   "ref": "PICSI",
+   "type": "csi",
    "pos": [
-    79.25,
-    29.0
+    63.0,
+    13.1
    ],
    "rot": 0,
    "size": [
-    17.5,
-    13.3,
-    16.0
+    4.0,
+    17.0,
+    1.2
+   ],
+   "z0": -12.6,
+   "color": "#e8e2d0"
+  },
+  {
+   "ref": "PIHDMI",
+   "type": "mini_hdmi",
+   "pos": [
+    12.4,
+    28.0
+   ],
+   "rot": 0,
+   "size": [
+    11.2,
+    7.5,
+    3.2
    ],
    "z0": -12.6,
    "color": "#c9cacc"
   },
   {
-   "ref": "PIETH",
-   "type": "ethernet_jack",
+   "ref": "PIUSB",
+   "type": "micro_usb",
    "pos": [
-    77.5,
-    10.25
+    41.4,
+    28.5
    ],
    "rot": 0,
    "size": [
-    21.0,
-    16.0,
-    13.5
+    8.0,
+    5.6,
+    2.6
+   ],
+   "z0": -12.6,
+   "color": "#c9cacc"
+  },
+  {
+   "ref": "PIPWR",
+   "type": "micro_usb",
+   "pos": [
+    54.0,
+    28.5
+   ],
+   "rot": 0,
+   "size": [
+    8.0,
+    5.6,
+    2.6
    ],
    "z0": -12.6,
    "color": "#c9cacc"
@@ -737,7 +819,7 @@
   "name": "relay_blink.py",
   "firmware": "relay_blink.py",
   "language": "python",
-  "target": "Raspberry Pi + Pimoroni Automation HAT",
+  "target": "Raspberry Pi Zero W + Pimoroni Automation HAT",
   "spec": {
    "text": "Relay 1 switches every 1.0 s (1 s on, 1 s off).",
    "checks": [
@@ -758,16 +840,34 @@
      "min": 4.5,
      "max": 5.5,
      "unit": "V"
+    },
+    {
+     "net": "RELAY1_COM",
+     "label": "Relay 1 released level",
+     "quantity": "vmin",
+     "nominal": 0,
+     "min": -0.3,
+     "max": 0.3,
+     "unit": "V"
+    },
+    {
+     "net": "RELAY1_COM",
+     "label": "Relay 1 on-time",
+     "quantity": "duty_cycle",
+     "nominal": 50,
+     "min": 40,
+     "max": 60,
+     "unit": "%"
     }
    ]
   },
-  "doc": "Pimoroni Automation HAT (black 65 x 56 mm board) plugged onto a Raspberry Pi (green board underneath; its USB and Ethernet sockets stick out on one short side).\nAll test points are the screw heads of the black 3.5 mm screw terminal blocks. Seen from above with the white 'AUTOMATION HAT' lettering readable at the bottom edge:\n- Long terminal strip along the top edge, 13 terminals, left to right: RELAY 1 NC, RELAY 1 COM, RELAY 1 NO, RELAY 2 NC, RELAY 2 COM, RELAY 2 NO, RELAY 3 NC, RELAY 3 COM, RELAY 3 NO, GND, GND, 5V, 5V. The white labels (NC COM NO ... GND GND 5V 5V) are printed just below the strip. The three cream-white relays sit below the first nine terminals, relay 1 on the left.\n- Short terminal strip along the right edge, 11 terminals, top to bottom: OUTPUT 1, 2, 3, GND, INPUT 1, 2, 3, GND, ADC 1, 2, 3.\nRelay contacts are floating (not connected to the Pi). For the relay 1 test two jumper wires are installed: 5V -> RELAY 1 NO and GND -> RELAY 1 NC. RELAY 1 COM then reads about 5 V while relay 1 is energised (COM-NO closed) and 0 V while it is released (COM-NC closed).\nMeasure RELAY 1 COM against one of the GND terminals. Good GND references: the two GND terminals on the long strip (terminals 10 and 11), or the GND terminals on the short strip.\nRelay 1 is driven by GPIO 13, relay 2 by GPIO 19, relay 3 by GPIO 16 (python: automationhat.relay.one / .two / .three).",
+  "doc": "Pimoroni Automation HAT PIM213 stacked on a Raspberry Pi Zero W v1.1 (65 x 30 mm, under the header edge of the HAT). A small printed holder supports the overhanging side so the stack lies level on the desk and does not tip. With the AUTOMATION HAT lettering upright on the physical board, the three relay blocks are along the lower edge. Use the center COM screw under relay 1 and a clearly marked GND screw in the supply or I/O group. Relay 1 contacts float until wired. The test fixture connects 5 V to relay 1 NO and GND to relay 1 NC. The meter measures COM against GND and sees approximately 5 V when energized and 0 V when released.",
   "setup": [
    "Jumper 5V -> RELAY 1 NO",
    "Jumper GND -> RELAY 1 NC",
    "Red probe: RELAY 1 COM",
    "Black probe: a GND terminal",
-   "Multimeter: DC V (Extech EX330: press RANGE once to lock the range, autorange is slow)"
+   "Multimeter: black to COM, red to V, DC V with a fixed range that can display 5 V (40 V range on the EX330)"
   ]
  }
 }

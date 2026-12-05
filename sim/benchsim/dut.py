@@ -1,4 +1,4 @@
-"""Device under test: the program that runs on the Raspberry Pi with the Automation HAT.
+"""Device under test: the program that runs on the Raspberry Pi Zero W (v1.1) with the Automation HAT.
 
 Sim mode: the program is NOT executed. A small AST interpreter (whitelist, virtual time) turns it into a
 per-channel switching schedule; the electrical model reads the level at sim time from that schedule.
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import ast
 import operator
-import shlex
 import subprocess
 import tempfile
 from pathlib import Path
@@ -413,7 +412,7 @@ class Dut:
                 "analysis": self.program.analysis() if self.program else {"relay": {}, "output": {}, "error": self.error}}
 
     # ---- deploy
-    def deploy(self, code: str, name: str | None, sim_time: float, mode: str, ssh: dict | None) -> dict:
+    def deploy(self, code: str, name: str | None, sim_time: float, mode: str, ssh: dict | None, operator_confirmed: bool = False) -> dict:
         if self.info is None:
             return {"ok": False, "error": "this board has no program (no dut block in the board json)"}
         try:
@@ -433,31 +432,44 @@ class Dut:
                             "needs_operator": False, "operator_text": "", "analysis": None}
             else:
                 how = "operator"
-                res.update(needs_operator=True, operator_text=(
-                    f"Copy the new {name or self.name} to the Raspberry Pi, stop the old program and start the new one "
-                    f"(python3 {name or self.name}). Confirm when it runs. Tip: set dut.ssh in the bench yaml to automate this."))
+                if not operator_confirmed:
+                    return {
+                        "ok": False,
+                        "needs_operator": True,
+                        "operator_text": (
+                            f"Copy {name or self.name} to the Raspberry Pi and restart the relay program. "
+                            "Confirm when the new program is running."
+                        ),
+                    }
         self.code, self.name = code, name or self.name
         self.version += 1
         self.program, self.t0, self.error, self.deployed = prog, sim_time, None, how
         return {"ok": True, "version": self.version, "deployed": how, **res, "analysis": prog.analysis()}
 
-    def reset(self, sim_time: float, mode: str, ssh: dict | None) -> dict:
+    def reset(self, sim_time: float, mode: str, ssh: dict | None, operator_confirmed: bool = False) -> dict:
         if self.info is None:
             return {"ok": False, "error": "this board has no program"}
-        res = self.deploy(self.original, self.info["name"], sim_time, mode, ssh)
+        res = self.deploy(self.original, self.info["name"], sim_time, mode, ssh, operator_confirmed)
         if res.get("ok"):
             self.version = res["version"] = 1
         return res
 
 
+def read_pi_source(name: str, ssh: dict) -> str:
+    dest, path, port, opts = _pi_connection(name, ssh)
+    with tempfile.TemporaryDirectory() as directory:
+        local = Path(directory) / "running.py"
+        subprocess.run(["scp", "-P", port, *opts, f"{dest}:{path}", str(local)], check=True,
+                       timeout=20, capture_output=True)
+        return local.read_text()
+
+
 def _ssh_deploy(code: str, name: str, ssh: dict):
     """scp the file to the Pi and restart it. ssh: {host, user?, path?, restart?, port?} (key-based login)."""
-    dest = f"{ssh.get('user', 'pi')}@{ssh['host']}"
-    path = ssh.get("path", f"~/{name}")
-    restart = ssh.get("restart") or (f"pkill -f {shlex.quote(Path(path).name)} ; "
-                                     f"nohup python3 {path} > /tmp/dut.log 2>&1 &")
-    opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]
-    port = str(ssh.get("port", 22))
+    dest, path, port, opts = _pi_connection(name, ssh)
+    restart = ssh.get("restart")
+    if not restart:
+        raise OSError("configure dut.ssh.restart to restart the relay program on the Pi")
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write(code)
         tmp = f.name
@@ -466,3 +478,9 @@ def _ssh_deploy(code: str, name: str, ssh: dict):
         subprocess.run(["ssh", "-p", port, *opts, dest, restart], check=True, timeout=20, capture_output=True)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def _pi_connection(name: str, ssh: dict):
+    dest = f"{ssh.get('user', 'pi')}@{ssh['host']}"
+    opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]
+    return dest, ssh.get("path", f"~/{name}"), str(ssh.get("port", 22)), opts

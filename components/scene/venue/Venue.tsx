@@ -9,7 +9,10 @@ import { useBench } from "@/lib/store";
 import {
   anchorFor,
   anchorTransform,
+  EVENT_STAGE_Z,
   useVenue,
+  VESTIBULE_X,
+  VESTIBULE_Y,
   X_E,
   X_ER,
   X_W,
@@ -18,14 +21,13 @@ import {
   Y_ERN,
   Y_S,
   ZC,
-  ZCE,
   ZG,
   ZU,
   type V3,
 } from "./anchor";
 import { BatchMeshes } from "./batch";
-import { BANNER, BRICK_WINDOWS, buildVenue, DISPLAYS, ER_OPEN_Y, TIER_X, TIERS, WIN } from "./build";
-import { bannerTexture, meshTexture, slideTexture, streetTexture, windowTexture } from "./textures";
+import { BANNER, BRICK_WINDOWS, buildVenue, DEMO_DECK_X, DEMO_DECK_Y, eventDeck, STREET_FACADES_Y, STREET_Z, VESTIBULE_S, WIN } from "./build";
+import { bannerTexture, entranceMatTexture, meshTexture, windowTexture } from "./textures";
 
 type Face = "up" | "down" | "S" | "N" | "E" | "W"; // where the surface looks: S = -y, N = +y, E = +x, W = -x
 const ROT: Record<Face, V3> = {
@@ -78,6 +80,8 @@ function useMaterials() {
     brickN: "/textures/brick_wall_10_nor_gl_1k.jpg",
     concrete: "/textures/concrete_wall_001_diff_1k.jpg",
     concreteN: "/textures/concrete_wall_001_nor_gl_1k.jpg",
+    pinkFacade: "/venue/ka-street-pink.webp",
+    whiteFacade: "/venue/ka-street-white.webp",
   });
   return useMemo(() => {
     for (const [k, t] of Object.entries(tx)) {
@@ -85,31 +89,31 @@ function useMaterials() {
       t.anisotropy = 8;
       if (!k.endsWith("N") && !k.endsWith("R")) t.colorSpace = THREE.SRGBColorSpace;
     }
-    const street = streetTexture();
-    street.wrapS = THREE.RepeatWrapping;
     const mesh = meshTexture();
     const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial(o);
     const win = windowTexture();
     return {
-      parquet: std({ map: tx.parquet, normalMap: tx.parquetN, roughnessMap: tx.parquetR, roughness: 0.75, envMapIntensity: 0.6 }),
+      parquet: std({ map: tx.parquet, normalMap: tx.parquetN, normalScale: new THREE.Vector2(0.35, 0.35), roughnessMap: tx.parquetR, color: new THREE.Color(1.48, 1.39, 1.28), roughness: 0.8, envMapIntensity: 0.6 }),
       brick: std({ map: yellowBrick(tx.brick), normalMap: tx.brickN, roughness: 0.9 }),
       concrete: std({ map: tx.concrete, normalMap: tx.concreteN, roughness: 0.95, color: "#cfccc6" }),
       ceiling: std({ map: tx.concrete, roughness: 1, color: "#8d8b87" }),
-      white: std({ color: "#eceae4", roughness: 0.92 }),
-      asphalt: std({ color: "#585b5f", roughness: 1 }),
-      glass: std({ color: "#a9c0c9", transparent: true, opacity: 0.14, roughness: 0.04, metalness: 0.3, depthWrite: false, side: THREE.DoubleSide }),
+      white: std({ color: "#eceae4", roughness: 0.92, normalMap: tx.concreteN, normalScale: new THREE.Vector2(0.14, 0.14) }),
+      glass: std({ color: "#afc0c4", transparent: true, opacity: 0.10, roughness: 0.08, metalness: 0.15, depthWrite: false, side: THREE.DoubleSide }),
       darkGlass: std({ map: win, emissiveMap: win, emissive: "#ffffff", emissiveIntensity: 0.55, roughness: 0.08, metalness: 0.55, envMapIntensity: 1.0 }),
-      street: new THREE.MeshBasicMaterial({ map: street, fog: false, color: new THREE.Color(0.9, 0.9, 0.9) }),
+      sky: new THREE.MeshBasicMaterial({ color: "#c5d0da", toneMapped: false }),
+      facade: [tx.pinkFacade, tx.whiteFacade].map((map) => new THREE.MeshBasicMaterial({ map, color: new THREE.Color(0.91, 0.93, 0.93) })),
       mesh: std({ map: mesh, transparent: true, alphaTest: 0.3, side: THREE.DoubleSide, roughness: 0.4, metalness: 0.7 }),
       banner: new THREE.MeshBasicMaterial({ map: bannerTexture(), color: new THREE.Color(0.92, 0.92, 0.92) }),
-      slides: { title: new THREE.MeshBasicMaterial({ map: slideTexture("title") }), track: new THREE.MeshBasicMaterial({ map: slideTexture("track"), color: new THREE.Color(0.95, 0.95, 0.95) }) },
+      entranceMat: std({ map: entranceMatTexture(), roughness: 0.93 }),
     };
   }, [tx]);
 }
 
-const PARQ: [number, number] = [2.0, 2.0];
+const PARQ: [number, number] = [1.50, 1.50];
 const BRICK: [number, number] = [1.75, 1.5];
 const CONC: [number, number] = [2.4, 2.4];
+const DECK = eventDeck();
+const STREET_X = [-24, -16, -8, 0, 8, 16, 24, 32];
 
 function Building() {
   const m = useMaterials();
@@ -122,7 +126,8 @@ function Building() {
 
       {/* ---------------- maker space (upper floor) ---------------- */}
       <Surf face="up" p={[(X_W + X_ER) / 2, (Y_EDGE + Y_BRICK) / 2, ZU]} size={[X_ER - X_W, Y_BRICK - Y_EDGE]} mat={m.parquet} tile={PARQ} receive />
-      <Surf face="up" p={[(X_ER + X_E) / 2, (Y_S + Y_BRICK) / 2, ZU]} size={[X_E - X_ER, Y_BRICK - Y_S]} mat={m.parquet} tile={PARQ} />
+      <Surf face="up" p={[(X_ER + X_E) / 2, (Y_ERN + Y_BRICK) / 2, ZU]} size={[X_E - X_ER, Y_BRICK - Y_ERN]} mat={m.parquet} tile={PARQ} receive />
+      <Surf face="up" p={[(DEMO_DECK_X + X_ER) / 2, (DEMO_DECK_Y + Y_EDGE) / 2, ZU]} size={[X_ER - DEMO_DECK_X, Y_EDGE - DEMO_DECK_Y]} mat={m.parquet} tile={PARQ} />
       <Surf face="S" p={[midX, Y_BRICK, ZU + Hup / 2]} size={[X_E - X_W, Hup]} mat={m.brick} tile={BRICK} receive />
       {BRICK_WINDOWS.map((x) => (
         <Surf key={x} face="S" p={[x, Y_BRICK - 0.012, (WIN.z0 + WIN.z1) / 2]} size={[WIN.w, WIN.z1 - WIN.z0]} mat={m.darkGlass} />
@@ -130,33 +135,40 @@ function Building() {
       <Surf face="down" p={[midX, (Y_S + Y_BRICK) / 2, ZC]} size={[X_E - X_W, Y_BRICK - Y_S]} mat={m.ceiling} tile={CONC} />
       <Surf face="E" p={[X_W, (Y_S + Y_BRICK) / 2, (ZG + ZC) / 2]} size={[Y_BRICK - Y_S, ZC - ZG]} mat={m.concrete} tile={CONC} />
       {/* railing mesh */}
-      <Surf face="S" p={[(X_W + X_ER) / 2, Y_EDGE + 0.06, ZU + 0.6]} size={[X_ER - X_W - 0.3, 0.98]} mat={m.mesh} tile={[0.3, 0.3]} />
-      <Surf face="W" p={[X_ER - 0.06, (Y_S + Y_EDGE) / 2, ZU + 0.6]} size={[Y_EDGE - Y_S - 0.3, 0.98]} mat={m.mesh} tile={[0.3, 0.3]} />
+      <Surf face="S" p={[(X_W + DEMO_DECK_X) / 2, Y_EDGE + 0.06, ZU + 0.6]} size={[DEMO_DECK_X - X_W - 0.25, 0.98]} mat={m.mesh} tile={[0.28, 0.23]} />
+      <Surf face="S" p={[(DEMO_DECK_X + X_ER) / 2, DEMO_DECK_Y + 0.06, ZU + 0.6]} size={[X_ER - DEMO_DECK_X - 0.1, 0.98]} mat={m.mesh} tile={[0.28, 0.23]} />
+      <Surf face="W" p={[DEMO_DECK_X + 0.06, (DEMO_DECK_Y + Y_EDGE) / 2, ZU + 0.6]} size={[Y_EDGE - DEMO_DECK_Y, 0.98]} mat={m.mesh} tile={[0.28, 0.23]} />
 
       {/* ---------------- facades: glass + the street outside ---------------- */}
       <Surf face="N" p={[midX, Y_S, (ZG + ZC) / 2]} size={[X_E - X_W, ZC - ZG]} mat={m.glass} tile={[1, 1]} />
       <Surf face="W" p={[X_E, (Y_S + Y_BRICK) / 2, (ZG + ZC) / 2]} size={[Y_BRICK - Y_S, ZC - ZG]} mat={m.glass} />
-      <Surf face="N" p={[midX + 2, Y_S - 5, ZG - 2.6 + 4.75]} size={[X_E - X_W + 14, 9.5]} mat={m.street} tile={[30.4, 9.5]} />
-      <Surf face="W" p={[X_E + 5, (Y_S + Y_BRICK) / 2 - 1.5, ZG - 2.6 + 4.75]} size={[Y_BRICK - Y_S + 14, 9.5]} mat={m.street} tile={[30.4, 9.5]} />
-      <Surf face="up" p={[midX + 2, Y_S - 2.5, ZG - 0.06]} size={[X_E - X_W + 14, 5.2]} mat={m.asphalt} />
-      <Surf face="up" p={[X_E + 2.5, (Y_S + Y_BRICK) / 2, ZG - 0.06]} size={[5.2, Y_BRICK - Y_S + 4]} mat={m.asphalt} />
+      {STREET_X.map((x, i) => (
+        <group key={x}>
+          <Surf face="N" p={[x, STREET_FACADES_Y, STREET_Z + 1.88]} size={[8, 3.76]} mat={m.facade[i % 2]} tile={[i % 2 ? 2 : 4, 3.76]} />
+          <Surf face="N" p={[x, STREET_FACADES_Y, STREET_Z + 5.28]} size={[8, 3.04]} mat={m.facade[1 - i % 2]} tile={[2.67, 3.04]} />
+        </group>
+      ))}
+      <Surf face="N" p={[midX, STREET_FACADES_Y - 9, 7]} size={[100, 25]} mat={m.sky} />
+      <Surf face="W" p={[X_E + 14, -4.5, 6]} size={[44, 21]} mat={m.sky} />
 
       {/* ---------------- hall / Luftraum ---------------- */}
       <Surf face="up" p={[(X_W + X_ER) / 2, (Y_S + Y_EDGE) / 2, ZG]} size={[X_ER - X_W, Y_EDGE - Y_S]} mat={m.parquet} tile={PARQ} />
       <Surf face="S" p={[(X_W + X_ER) / 2, Y_EDGE - 0.04, (ZG + ZU - 0.38) / 2]} size={[X_ER - X_W, ZU - 0.38 - ZG]} mat={m.darkGlass} tile={[2.75, ZU - 0.38 - ZG]} />
 
       {/* ---------------- event room ---------------- */}
-      <Surf face="up" p={[(X_ER + X_E) / 2, (Y_S + Y_ERN) / 2, ZG]} size={[X_E - X_ER, Y_ERN - Y_S]} mat={m.parquet} tile={PARQ} receive />
-      {TIERS.map((t) => (
-        <Surf key={t.h} face="up" p={[(TIER_X[0] + TIER_X[1]) / 2, (t.y0 + t.y1) / 2, ZG + t.h]} size={[TIER_X[1] - TIER_X[0], t.y1 - t.y0]} mat={m.parquet} tile={PARQ} />
+      {DECK.map(({ x0, x1, y0, y1, z }) => (
+        <Surf key={`${x0}:${y0}`} face="up" p={[(x0 + x1) / 2, (y0 + y1) / 2, z]} size={[x1 - x0, y1 - y0]} mat={m.parquet} tile={PARQ} receive />
       ))}
-      <Surf face="down" p={[(X_ER + X_E) / 2, (Y_S + Y_ERN) / 2, ZCE]} size={[X_E - X_ER, Y_ERN - Y_S]} mat={m.ceiling} tile={CONC} />
-      <Surf face="S" p={[(X_ER + X_E) / 2, Y_ERN, (ZG + ZCE) / 2]} size={[X_E - X_ER, ZCE - ZG]} mat={m.white} />
-      <Surf face="E" p={[X_ER + 0.16, (ER_OPEN_Y + Y_ERN) / 2, (ZG + ZCE) / 2]} size={[Y_ERN - ER_OPEN_Y, ZCE - ZG]} mat={m.white} />
-      {DISPLAYS.map((d) => (
-        <Surf key={d.variant} face="N" p={[d.p[0], d.p[1] - 0.016, ZG + 1.62]} size={[1.62, 0.9]} mat={m.slides[d.variant]} />
-      ))}
-      <Surf face="N" p={[BANNER[0], BANNER[1], ZG + 1.06]} size={[0.85, 2.0]} mat={m.banner} />
+      <Surf face="S" p={[(X_ER + X_E) / 2, Y_ERN, (ZU + ZC) / 2]} size={[X_E - X_ER, ZC - ZU]} mat={m.white} tile={CONC} />
+      <Surf face="N" p={[(X_ER + X_E) / 2, Y_ERN, (ZU + ZC) / 2]} size={[X_E - X_ER, ZC - ZU]} mat={m.white} tile={CONC} />
+      <Surf face="E" p={[X_ER, (Y_S + VESTIBULE_S) / 2, (EVENT_STAGE_Z + 0.4 + ZC - 0.37) / 2]} size={[VESTIBULE_S - Y_S, ZC - 0.77 - EVENT_STAGE_Z]} mat={m.glass} />
+      <Surf face="E" p={[BANNER[0] + 0.017, BANNER[1], ZU + 1.46]} size={[0.41, 2.72]} mat={m.banner} />
+      <Surf face="up" p={[(VESTIBULE_X + X_ER) / 2, VESTIBULE_Y, ZU + 0.003]} size={[X_ER - VESTIBULE_X, Y_ERN - VESTIBULE_S]} mat={m.entranceMat} tile={[0.73, 0.72]} />
+      <Surf face="S" p={[(VESTIBULE_X + X_ER) / 2, Y_ERN, (ZU + ZC) / 2]} size={[X_ER - VESTIBULE_X, ZC - ZU]} mat={m.brick} tile={BRICK} />
+      <Surf face="N" p={[(VESTIBULE_X + X_ER) / 2, VESTIBULE_S, ZU + 1.17]} size={[X_ER - VESTIBULE_X, 2.27]} mat={m.glass} />
+      <Surf face="S" p={[X_ER - 0.34, VESTIBULE_S + 0.072, ZU + 1.14]} size={[0.62, 2.1]} mat={m.glass} />
+      <Surf face="S" p={[VESTIBULE_X + 0.34, Y_ERN - 0.072, ZU + 1.14]} size={[0.62, 2.1]} mat={m.glass} />
+      <Surf face="E" p={[4.64, -7.68, ZU + 0.95]} size={[1.2, 1.49]} mat={m.glass} />
     </group>
   );
 }
@@ -173,8 +185,8 @@ export function Venue() {
       {/* key light with shadows on the bench (stays with the bench, not with the building) */}
       <directionalLight
         position={[-0.9, -1.1, 2.4]}
-        intensity={1.35}
-        color="#fff4e6"
+        intensity={1.7}
+        color="#fff5ed"
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-bias={-0.0002}
@@ -186,7 +198,8 @@ export function Venue() {
         shadow-camera-near={0.5}
         shadow-camera-far={6}
       />
-      <hemisphereLight args={["#f4f1ea", "#4a4036", 0.55]} position={[0, 0, 1]} />
+      <directionalLight position={[0.7, -5.8, 1.4]} intensity={0.65} color="#dce8f4" />
+      <hemisphereLight args={["#f3f5f6", "#7d6e5e", 0.35]} position={[0, 0, 1]} />
     </group>
   );
 }

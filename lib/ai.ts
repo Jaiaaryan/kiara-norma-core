@@ -36,12 +36,18 @@ export async function structured<T extends z.ZodType>(opts: {
   for (const im of opts.images ?? []) {
     content.push({ type: "input_image", image_url: im.url, detail: im.detail ?? "high" });
   }
-  const res = await ai().responses.parse({
-    model: opts.model ?? MODEL,
+  const parse = (model: string) => ai().responses.parse({
+    model,
     instructions: opts.system,
     input: [{ role: "user", content }],
     reasoning: { effort: opts.effort ?? "low" },
     text: { format: zodTextFormat(opts.schema, opts.name) },
+  });
+  const model = opts.model ?? MODEL;
+  const res = await parse(model).catch((error: unknown) => {
+    // The optional fast model can be unavailable to a project using the main model.
+    if (model === FAST_MODEL && model !== MODEL && error instanceof OpenAI.APIError && error.status === 404) return parse(MODEL);
+    throw error;
   });
   if (!res.output_parsed) throw new Error("model returned no parsable output");
   return res.output_parsed as z.infer<T>;

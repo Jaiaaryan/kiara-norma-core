@@ -27,25 +27,34 @@ fixture:            # white-coated chipboard base, two taped A4 sheets with 80 m
   yaw_deg: 0
   size: [0.60, 0.40, 0.016]
   style: baseboard
-  standoff: 0.0025          # the Pi lies on its solder joints / rubber feet
+  standoff: 0.0009          # thin rubber feet under the printed Pi Zero holder (HAT top stays 16.5 mm above the board)
   marker_size: 0.080
-  markers:                  # fixture frame (m). Left sheet: ids 3 + 2, right sheet: ids 1 + 0 (as in the photos)
-    - {id: 3, center: [-0.205, 0.010]}
-    - {id: 2, center: [-0.205, -0.105]}
-    - {id: 1, center: [0.205, 0.010]}
-    - {id: 0, center: [0.205, -0.105]}
-  sheets:                   # visual only: the A4 pages (portrait) the markers are printed on
-    - {center: [-0.205, -0.047], size: [0.210, 0.297]}
-    - {center: [0.205, -0.047], size: [0.210, 0.297]}
+  markers:                  # fixture frame (m). Measured by the top-camera calibration (sim/config/topcam_hackathon.json
+                            # overrides these when present). Sheets lie rotated 180 deg (labels toward the robots).
+    - {id: 3, center: [-0.1920, 0.0339], rot_deg: 180}
+    - {id: 2, center: [-0.1916, -0.1151], rot_deg: 180}
+    - {id: 1, center: [0.1789, 0.0298], rot_deg: 180}   # usually under the follower arm (measured from a full photo)
+    - {id: 0, center: [0.1787, -0.1188], rot_deg: 180}
+  sheets:                   # visual only: the A4 pages (portrait) the markers are printed on + the checkerboard page
+    - {center: [-0.192, -0.041], size: [0.210, 0.297]}
+    - {center: [0.179, -0.044], size: [0.210, 0.297]}
+    - {center: [0.002, -0.038], size: [0.210, 0.297]}
+  checker:                  # 10x7-square, 25 mm desk checkerboard (9x6 inner corners), measured from the top camera
+    center: [0.0018, -0.0384]
+    squares: [7, 10]        # x, y
+    square: 0.025
+    rot_deg: -0.34
   work_size: [0.20, 0.16]   # area around the centre that gets rectified for the AI (8 px/mm)
 
 board:
   id: automation_hat
   offset: [0.0, 0.0]
   yaw_deg: 0
+  nudge_step: 0.003
+  nudge_limit: 0.012
 
 dut:
-  ssh: null         # {host: raspberrypi.local, user: pi, path: "~/relay_blink.py"}; null -> operator dialog
+  ssh: null         # {host, user, path, restart} for key-based Pi deployment; null prompts the operator
 
 arms:               # both clamped to the back edge of the base board, facing the HAT
   - name: follower
@@ -53,27 +62,36 @@ arms:               # both clamped to the back edge of the base board, facing th
     yaw_deg: 133
     color: "#18181a"
     tool: probe_black
-    home: [0.0, -1.22, -0.37, 0.67, 0.0, 1.70, 0.0]
+    home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
     hardware: {port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
   - name: leader
     base: [-0.16, 0.10, 0.016]
     yaw_deg: -133
     color: "#18181a"
     tool: probe_red
-    home: [0.0, -1.22, -0.37, 0.67, 0.0, 1.70, 0.0]
+    home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
     hardware: {port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
 
-# Stock ElRobot gripper pinching a plain multimeter probe low on its handle (no printed parts).
-# Gripper-base frame: +y along the jaws = probe axis.
 gripper:
-  style: stock
-  axis_x: 0.0015
-  jaw_stroke: 0.0075     # each jaw closes this far onto the Ø11 handle
-  carrier_d: 0.011       # handle diameter
-  handle_y0: 0.064       # rear end of the visible handle (the lead leaves here)
-  tip_y: 0.160           # probe tip along the probe axis
-  compliance:            # There is no sprung collet on this rig. In the twin the slide + switch stand in for the give
-                         # of the grip / the arm, and for contact detection by servo load on the real arms.
+  # Printed multimeter-probe holder (public/models/elrobot/Multimeter_Holder.stl, from print/multimeterholder.stl on
+  # branch ilsebilse149/multimeterholder-stl), bolted straight onto the motor-7 horn: gripper base, motor 8 and jaws
+  # are gone. The probe (grip Ø9.5, finger guard Ø15, needle 13 mm, 142 mm long) snaps into the Ø11.6 C-clip from
+  # the top. Its grip's front end sits at the clip's lower face, so the needle tip is 44 mm below that face.
+  # STL frame (mm): x = out of the horn along the motor-7 axis, horn centre at horn_center.
+  style: holder
+  mesh: Multimeter_Holder
+  horn_center: [0.0, 0.0, 9.7]
+  roll_deg: 180          # holder turned about the motor-7 axis (horn pattern allows 90 deg steps); 180 = clip slants down
+  # probe inserted from the clip's upper end (STL [27.89, 13.45]), needle comes out of the lower end:
+  bore_front: [16.89, 32.5, 9.7]    # centre of the clip face the needle side leaves from (STL mm)
+  bore_dir: [-0.5, 0.866, 0.0]      # clip axis toward the needle: 60 deg off the motor-7 axis
+  bore_d: 0.0116
+  bore_len: 0.022
+  axis_x: 0.0
+  carrier_d: 0.0095      # probe grip diameter (1 mm play each side in the clip)
+  tip_y: 0.044           # needle tip in front of the clip's front face
+  compliance:            # No sprung collet: the slide + switch stand in for the give of the clip / arm and for
+                         # contact detection by servo load on the real arms.
     travel: 0.004
     preload_n: 0.4
     rate_n_per_mm: 0.2
@@ -110,12 +128,20 @@ instruments:
     scpi: null
 
 cables:   # red lead: leader probe -> V, black lead: follower probe -> COM
-  - {name: red_probe_lead, from: {instrument: dmm, jack: V}, to: {arm: leader}, length: 1.00, radius: 0.0018, segments: 22, color: "#c41e1e"}
-  - {name: black_probe_lead, from: {instrument: dmm, jack: COM}, to: {arm: follower}, length: 0.62, radius: 0.0018, segments: 16, color: "#161616"}
+  - {name: red_probe_lead, from: {instrument: dmm, jack: V}, to: {arm: leader}, length: 0.39, radius: 0.0018, segments: 16, color: "#c41e1e",
+     route: [[0.462, -0.035, 0.016], [0.478, 0.002, 0.009], [0.472, 0.173, 0.009], [0.424, 0.195, 0.009], [-0.202, 0.195, 0.009], [-0.229, 0.131, 0.024]]}
+  - {name: black_probe_lead, from: {instrument: dmm, jack: COM}, to: {arm: follower}, length: 0.36, radius: 0.0018, segments: 15, color: "#161616",
+     route: [[0.392, -0.015, 0.014], [0.348, 0.018, 0.009], [0.326, 0.140, 0.009], [0.276, 0.154, 0.024], [0.234, 0.132, 0.024]]}
 
 cameras:
-  overview:   # webcam on top of the black pole, looking down at the base board (ArUco -> board pose)
-    label: "Pole cam (overview)"
+  overview:   # phone (IP Webcam app) straight above the desk. Pose/FOV below are placeholders: the calibration
+              # (POST /api/topcam/calibrate -> sim/config/topcam_hackathon.json) replaces them with the measured ones.
+    label: "Top cam (real: IP webcam)"
+    real:
+      url: http://192.168.1.192:8080/shot.jpg   # JPEG snapshot of the IP Webcam app
+      hz: 3                                     # live board tracking rate
+      source: twin                              # start-up camera source: twin (rendered) | real (top cam drives the twin)
+      search_mm: [-170, 170, -150, 120]         # fixture area where the board can be
     pos: [0.0, -0.305, 0.52]
     look_at: [0.0, -0.06, 0.0]
     up: [0, 0, 1]
@@ -126,13 +152,8 @@ cameras:
     mount: {arm: follower, body: Gripper_Base_v1_1, pos: [0.0015, 0.100, 0.048], look_at: [0.0015, 0.180, 0.0], up: [0, 0, 1]}
     fovy_deg: 58
     resolution: [1280, 720]
-  dmm:        # small webcam on the table in front of the multimeter (any USB cam / phone on the real rig)
-    label: "Multimeter cam"
-    pos: [0.387, -0.124, 0.221]          # 22 cm in front of the LCD, on its normal
-    look_at: [0.428, 0.066, 0.118]       # LCD centre (scene meta instruments.dmm.screen_world)
-    up: [0, 0, 1]
-    fovy_deg: 16
-    resolution: [1280, 720]
+  # No multimeter camera: the meter lies in the top cam's view and is read from a crop of it
+  # (GET /api/topcam/dmm.jpg finds the orange holster).
 
 obstacles:
   - {name: camera_pole, kind: camera_pole, pos: [0.0, -0.315], yaw_deg: 0, size: [0.035, 0.035, 0.52]}
@@ -145,6 +166,9 @@ motion:
   approach_clearance: 0.012
   keepout_height: 0.022
   descent_speed: 0.02
+  descent_fast_speed: 0.08    # m/s through free air down to the slow zone (guard stays armed)
+  descent_slow_zone: 0.006    # m: creep at descent_speed for the last bit before the expected contact
+  retract_speed: 0.08         # m/s back out along the probe axis
   servo_kp: 40
   overtravel: 0.003
   max_tilt_deg: 28

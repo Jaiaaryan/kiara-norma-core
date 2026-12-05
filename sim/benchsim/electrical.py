@@ -85,7 +85,7 @@ class Dmm:
         self.mode = "DCV"
         self.drift = 0.0
         self.style = style
-        self.update_hz = 3.0 if style == "ex330" else 10.0
+        self.update_hz = 2.0 if style == "ex330" else 10.0
         self._held: dict | None = None
         self._held_t = -1.0
         self._held_key = None

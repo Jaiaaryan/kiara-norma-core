@@ -1,10 +1,17 @@
 "use client";
 // Agent loop: code -> deploy -> probe -> measure -> judge -> (fix -> deploy -> measure ...) until the hardware agrees with the spec.
-// CONTRACT: the store shape and the exported function signatures are shared by the Loop panel, the HUD and the presentation.
-// PLACEHOLDER LOGIC: startLoop() below plays a scripted fake run (no robot, no sim calls) so the UI can be built against it.
-//                    The real implementation replaces the function bodies, not the shapes.
 import { create } from "zustand";
-import type { Timeline } from "./plan";
+import { deployDut, getDut, resetDut, type DeployResult } from "./dut";
+import { aiPost, askOperator, evaluate, generatePlan, runPlan, stopRun, SKILL_TEXT } from "./executor";
+import { expectedInterval, recordWindow, type Step, type Timeline } from "./plan";
+import { useBench, useSettings } from "./store";
+import { simGet } from "./sim";
+import { describeTimeline } from "./timeline";
+
+export interface PiProgram {
+  code: string;
+  interval: number;
+}
 
 export type LoopPhase =
   | "idle"
@@ -43,7 +50,7 @@ export interface LoopIteration {
   name: string; // relay_blink.py
   code: string; // source deployed in this iteration
   prevCode: string | null; // previous source (diff view); null for the first
-  author: "vibe" | "agent"; // v1 was vibe-coded, later versions come from the fixing agent
+  author: "vibe" | "agent" | "demo";
   changeSummary: string; // what the agent changed ("" for the first)
   deployed: "sim" | "ssh" | "operator" | null;
   timeline: Timeline | null;
@@ -59,7 +66,9 @@ export interface LoopIteration {
 interface LoopStore {
   phase: LoopPhase;
   running: boolean;
+  mode: "sim" | "real" | null;
   demo: boolean; // presentation mode: sim ground truth + instrument API (fast, no AI vision), same loop otherwise
+  workflow: "vibe" | "repair";
   task: string; // what the coding agent was asked to build
   spec: string; // plain-language spec the hardware must meet
   iterations: LoopIteration[];
@@ -72,7 +81,9 @@ interface LoopStore {
 export const useLoop = create<LoopStore>((set) => ({
   phase: "idle",
   running: false,
+  mode: null,
   demo: false,
+  workflow: "repair",
   task: "Blink relay 1 on the Automation HAT: switch it once per second.",
   spec: "Relay 1 switches every 1.0 s (1 s on, 1 s off).",
   iterations: [],
@@ -82,86 +93,191 @@ export const useLoop = create<LoopStore>((set) => ({
   set: (p) => set(p),
 }));
 
-// ------------------------------------------------------------------------------------------ placeholder run
-const BUGGY = `import time
-import automationhat
+let cancelled = false;
 
-INTERVAL_S = 2.0
-
-while True:
-    automationhat.relay.one.toggle()
-    time.sleep(INTERVAL_S)
-`;
-const FIXED = BUGGY.replace("INTERVAL_S = 2.0", "INTERVAL_S = 1.0");
-let token = 0;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function fakeTimeline(interval: number): Timeline {
-  const samples: [number, number][] = [];
-  const transitions: number[] = [];
-  let level = 0;
-  for (let i = 0; i <= 80; i++) {
-    const t = i * 0.1;
-    const l = Math.floor((t + 0.35) / interval) % 2;
-    if (l !== level && i > 0) transitions.push(t);
-    level = l;
-    samples.push([t, level ? 5.02 : 0.0]);
+export function loopBlocker(b = useBench.getState(), cams = useSettings.getState().cameras): string | null {
+  if (!b.connected || !b.scene || !b.state) return "Waiting for the bench connection.";
+  if (b.state.estop) return "Release the E-stop to run the test.";
+  if (b.benchSwitching || b.running || b.planning || b.reporting || b.operator || Object.values(b.state.arms).some((arm) => arm.moving || arm.busy))
+    return "Wait for the current bench operation to finish.";
+  if (b.scene.board.id !== "automation_hat") return "Select the Automation HAT board in Settings.";
+  if (b.state.mode === "real") {
+    if (!b.state.hardware?.connected || b.scene.arms.some((arm) => !b.state?.hardware?.arms.includes(arm.name))) return "Connect and calibrate both physical ElRobots.";
+    if (!b.aiConfigured) return "Configure OpenAI for physical camera readings and repairs.";
+    if (!cams.overview.enabled || !cams.overview.deviceId) return "Assign the overview USB camera in Settings.";
+    if ((!b.scene.instruments?.dmm?.scpi || !useSettings.getState().useInstrumentApi) && (!cams.dmm.enabled || !cams.dmm.deviceId)) return "Assign the multimeter USB camera in Settings.";
   }
-  return { samples, source: "api", window_s: 8, low: 0, high: 5.02, transitions, toggle_interval_s: interval, frequency_hz: 1 / (2 * interval), duty_pct: 50 };
+  return null;
 }
 
-/** Run the loop until the spec is met (or maxIterations). demo = presentation mode. */
-export async function startLoop(opts: { demo?: boolean } = {}): Promise<void> {
-  const my = ++token;
-  const S = useLoop.getState;
-  const alive = () => my === token;
-  const patch = (p: Partial<LoopIteration>) => useLoop.setState((s) => ({ iterations: s.iterations.map((it, i) => (i === s.iterations.length - 1 ? { ...it, ...p } : it)) }));
-  S().set({ running: true, demo: Boolean(opts.demo), iterations: [], error: null, phase: "deploy", message: "Deploying relay_blink.py" });
-  const versions = [
-    { code: BUGGY, interval: 2.0 },
-    { code: FIXED, interval: 1.0 },
-  ];
-  for (let n = 0; n < versions.length; n++) {
-    const v = versions[n];
-    const it: LoopIteration = {
-      n: n + 1, version: n + 1, name: "relay_blink.py", code: v.code, prevCode: n ? versions[n - 1].code : null, author: n ? "agent" : "vibe",
-      changeSummary: n ? "INTERVAL_S 2.0 → 1.0" : "", deployed: null, timeline: null, checks: [], verdict: null, measuredText: "", expectedText: "every 1.0 s",
-      diagnosis: "", startedAt: Date.now(), endedAt: null,
-    };
-    useLoop.setState((s) => ({ iterations: [...s.iterations, it], phase: "deploy", message: `Deploying v${n + 1}` }));
-    await sleep(900); if (!alive()) return;
-    patch({ deployed: "sim" });
-    if (n === 0) {
-      S().set({ phase: "plan", message: "Generating the test from spec + code" });
-      await sleep(900); if (!alive()) return;
-      S().set({ phase: "probe", message: "Black probe on GND, red probe on RELAY 1 COM" });
-      await sleep(1800); if (!alive()) return;
-    }
-    S().set({ phase: "measure", message: "Recording the multimeter for 8 s" });
-    await sleep(1800); if (!alive()) return;
-    const ok = v.interval === 1.0;
-    patch({ timeline: fakeTimeline(v.interval), measuredText: `switches every ${v.interval.toFixed(1)} s` });
-    S().set({ phase: "judge", message: "Comparing with the spec" });
-    await sleep(700); if (!alive()) return;
-    patch({
-      checks: [{ quantity: "toggle_interval", label: "Toggle interval", measured: v.interval, unit: "s", expected: "1.0 s (0.85 – 1.15)", pass: ok }],
-      verdict: ok ? "pass" : "fail", endedAt: Date.now(),
-      diagnosis: ok ? "" : "The relay switches every 2.0 s, the spec says 1.0 s: the sleep between toggles is twice as long as it should be.",
-    });
-    if (ok) break;
-    S().set({ phase: "fix", message: "Agent is patching the program" });
-    await sleep(1500); if (!alive()) return;
+function patchIteration(partial: Partial<LoopIteration>) {
+  useLoop.setState((s) => ({ iterations: s.iterations.map((it, i) => i === s.iterations.length - 1 ? { ...it, ...partial } : it) }));
+}
+
+async function confirmDeployment(result: DeployResult, code: string, commit: () => Promise<DeployResult>) {
+  if (result.needs_operator) {
+    await askOperator("Deploy to the Raspberry Pi", `${result.operator_text}\n\n${code}`);
+    if (cancelled) throw new Error("Stopped");
+    result = await commit();
   }
-  S().set({ phase: "done", running: false, message: "Spec met: relay 1 switches every 1.0 s" });
+  if (!result.ok || result.version == null || !result.deployed) throw new Error(result.error ?? "Deployment did not confirm a program version.");
+  return { version: result.version, deployed: result.deployed };
+}
+
+function statusForStep(step: Step) {
+  const measuring = step.skill === "read_instruments";
+  useLoop.setState({ phase: measuring ? "measure" : "probe", message: SKILL_TEXT[step.skill] });
+}
+
+export async function startLoop(opts: { demo?: boolean; resetDemo?: boolean; program?: PiProgram } = {}): Promise<void> {
+  const S = useLoop.getState;
+  if (S().running) return;
+  const blocker = loopBlocker();
+  if (blocker) {
+    S().set({ error: blocker, phase: "failed" });
+    return;
+  }
+  cancelled = false;
+  const b = useBench.getState();
+  const simulation = b.state?.mode === "sim";
+  const fast = simulation && (Boolean(opts.demo) || !b.aiConfigured);
+  const max = opts.program ? 1 : S().maxIterations;
+  S().set({ running: true, workflow: opts.program ? "vibe" : "repair", mode: simulation ? "sim" : "real", demo: fast, iterations: [], error: null, phase: "deploy", message: "Loading the Automation HAT program and spec" });
+  try {
+    const dut = await getDut();
+    if (!dut?.original || !dut.spec.checks.length) throw new Error("The board has no program and structured specification.");
+    if (!simulation && b.scene?.instruments?.dmm?.has_api === false) {
+      await askOperator("Prepare the Automation HAT rig", dut.setup.join("\n"));
+    }
+    if (cancelled) return;
+    const deploy = async (n: number, code: string, previous: string | null, changeSummary = "") => {
+      const it: LoopIteration = {
+        n, version: n, name: dut.name, code, prevCode: previous, author: n === 1 ? "vibe" : fast ? "demo" : "agent",
+        changeSummary, deployed: null, timeline: null, checks: [], verdict: null,
+        measuredText: "", expectedText: opts.program ? `Relay 1 toggles every ${opts.program.interval} s (±15%)` : dut.spec.text, diagnosis: "", startedAt: Date.now(), endedAt: null,
+      };
+      const existing = n === 1 && !opts.program && !(simulation && opts.resetDemo);
+      if (existing) {
+        it.version = dut.version;
+        it.deployed = simulation ? "sim" : null;
+      }
+      useLoop.setState((s) => ({
+        iterations: [...s.iterations, it],
+        phase: existing ? "plan" : "deploy",
+        message: existing ? "Checking the running program" : `Deploying to ${simulation ? "the twin" : "the Raspberry Pi"}`,
+      }));
+      if (existing) return;
+      const commit = (confirmed = false) => n === 1 && !opts.program ? resetDut(confirmed) : deployDut(code, dut.name, confirmed);
+      const deployment = await commit();
+      if (!cancelled) patchIteration(await confirmDeployment(deployment, code, () => commit(true)));
+    };
+
+    let code = opts.program?.code ?? (simulation && opts.resetDemo ? dut.original : dut.code);
+    await deploy(1, code, null);
+    if (cancelled) return;
+    S().set({ phase: "plan", message: "Compiling relay checks from the specification" });
+    if (!useBench.getState().connected || useBench.getState().state?.estop) throw new Error("The bench is unavailable. Reconnect and check the E-stop.");
+    const plan = await generatePlan({ fromSpec: true, demo: fast, verification: { interval: opts.program?.interval } });
+    if (!plan || plan.measurements.length !== 1) throw new Error("The Automation HAT needs a single relay measurement.");
+    if (cancelled) return;
+    const [relay] = plan.measurements;
+    const target = expectedInterval(relay);
+    if (target == null) throw new Error("The relay specification needs a toggle interval.");
+    let passed: Timeline | null = null;
+    await runPlan({
+      demo: fast,
+      report: false,
+      reuseMeterSetup: !simulation && b.scene?.instruments?.dmm?.has_api === false,
+      onStep: statusForStep,
+      onReading: async (repeat) => {
+        for (let n = 1; n <= max && !cancelled; n++) {
+          if (useBench.getState().state?.estop) throw new Error("E-stop halted the test.");
+          S().set({ phase: "judge", message: "Comparing measured relay behavior with the specification" });
+          evaluate(plan, useBench.getState().results);
+          const { results } = useBench.getState();
+          const timeline = results[relay.id]?.timeline ?? null;
+          const checks = plan.measurements.flatMap((m) => (results[m.id]?.checks ?? []).map((check) => ({
+            quantity: check.quantity, label: `${m.title} · ${check.quantity.replaceAll("_", " ")}`, measured: check.value,
+            unit: check.unit, expected: check.expected, pass: check.pass,
+          })));
+          patchIteration({ timeline, checks, measuredText: timeline ? describeTimeline(timeline) : "", endedAt: Date.now() });
+          const error = plan.measurements.map((m) => results[m.id]?.error).find(Boolean);
+          if (error || !timeline || !checks.length || checks.some((check) => check.pass == null)) {
+            throw new Error(error ?? "The bench did not complete the run with verified contact and usable evidence. Check the log.");
+          }
+          if (checks.every((check) => check.pass)) {
+            patchIteration({ verdict: "pass" });
+            passed = timeline;
+            return;
+          }
+          patchIteration({ verdict: "fail" });
+          if (opts.program) return;
+          const timing = checks.find((check) => check.quantity === "toggle_interval");
+          const measured = timeline.toggle_interval_s;
+          // Repair only a measured cadence failure with valid voltage levels.
+          const canRepair = timing?.pass === false && measured != null && measured > 0 && checks.filter((check) => check.quantity !== "toggle_interval" && check.quantity !== "duty_cycle").every((check) => check.pass);
+          if (!canRepair || n >= max) {
+            throw new Error(!canRepair ? "The meter did not isolate a software timing fault. Check the wiring and displayed levels." : "The relay is still outside its timing specification.");
+          }
+          S().set({ phase: "fix", message: fast ? "Applying the demo timing repair" : "Asking the coding agent to repair the measured timing fault" });
+          if (!simulation && n === 1) {
+            const source = await simGet<{ code: string | null }>("/api/dut/repair-source");
+            if (source.code == null) {
+              await askOperator("Confirm the running Pi program", "SSH is unconfigured. Compare the running file with this source. Continue only if they match.\n\n" + code);
+            } else {
+              code = source.code;
+              patchIteration({ code });
+            }
+            if (cancelled) return;
+          }
+          const repair = fast
+            ? { sleep_s: target, diagnosis: `The meter measured ${measured.toFixed(2)} s between transitions. The program waits a full cycle after each toggle.` }
+            : await aiPost<{ sleep_s: number | null; diagnosis: string }>("/api/ai/relay-fix", { code, measured, expected: target });
+          if (cancelled) return;
+          patchIteration({ diagnosis: repair.diagnosis });
+          const sleepCalls = [...code.matchAll(/^( +)time\.sleep\((\w+(?:\.\d+)?)\)[ 	]*$/gm)];
+          const delay = repair.sleep_s;
+          if (delay == null || !Number.isFinite(delay) || delay <= 0 || delay > recordWindow(relay) || sleepCalls.length !== 1)
+            throw new Error("No valid single-delay repair was proposed for this program.");
+          const replacement = `${sleepCalls[0][1]}time.sleep(${Number.isInteger(delay) ? delay.toFixed(1) : delay})`;
+          const previous = code;
+          code = code.replace(sleepCalls[0][0], replacement);
+          if (code === previous) throw new Error("The proposed repair leaves the relay timing unchanged.");
+          await deploy(n + 1, code, previous, `${sleepCalls[0][0].trim()} → ${replacement.trim()}`);
+          if (cancelled) return;
+          S().set({ phase: "measure", message: "Recording again with both probes held in place" });
+          await repeat();
+        }
+      },
+    });
+    if (cancelled) return;
+    if (useBench.getState().state?.estop) throw new Error("E-stop halted the test.");
+    const { results, stepStatus } = useBench.getState();
+    if (opts.program && S().iterations.at(-1)?.verdict === "fail" && !stepStatus.includes("error")) {
+      S().set({ phase: "failed", message: "The running program did not meet the verification limits." });
+      return;
+    }
+    if (!passed || stepStatus.includes("error")) throw new Error(results[relay.id]?.error ?? "The bench could not complete the run. Check the log.");
+    S().set({ phase: "done", message: `Spec met · relay ${describeTimeline(passed)}` });
+  } catch (e) {
+    if (cancelled) return;
+    const message = e instanceof Error ? e.message : String(e);
+    const latest = S().iterations.at(-1);
+    if (latest?.verdict === null) patchIteration({ verdict: "error", endedAt: Date.now() });
+    S().set({ phase: "failed", error: message, message });
+  } finally {
+    S().set({ running: false, ...(cancelled ? { phase: "stopped", message: "Stopped" } : {}) });
+  }
 }
 
 export function stopLoop(): void {
-  token++;
-  if (useLoop.getState().running) useLoop.setState({ running: false, phase: "stopped", message: "Stopped" });
+  if (!useLoop.getState().running || cancelled) return;
+  cancelled = true;
+  useLoop.setState({ phase: "stopped", message: "Stopping the bench…" });
+  if (useBench.getState().running) void stopRun();
+  else useBench.getState().operator?.resolve(false);
 }
 
-/** Back to the start: original (buggy) program on the board, history cleared. */
-export async function resetLoop(): Promise<void> {
-  token++;
-  useLoop.setState({ running: false, phase: "idle", iterations: [], message: "", error: null });
+export function resetLoop(): void {
+  if (!useLoop.getState().running) useLoop.setState({ phase: "idle", iterations: [], message: "", error: null });
 }

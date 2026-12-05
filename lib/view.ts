@@ -8,6 +8,7 @@ export const VIEW_PRESETS = {
   top: { pos: [0, 0.75, 0.12], target: [0, 0.0, 0.08] },
   board: { pos: [0.0, 0.26, 0.32], target: [0, 0.0, 0.09] },
   cell: { pos: [1.35, 0.95, 1.7], target: [0, 0.15, -0.05] },
+  lab: { pos: [3.01, 1.02, 3.28], target: [-2.5, 0.40, 1.73] },
 } satisfies Record<string, { pos: [number, number, number]; target: [number, number, number] }>;
 export type ViewName = keyof typeof VIEW_PRESETS;
 

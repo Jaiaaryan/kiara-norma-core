@@ -26,6 +26,7 @@ export interface DutInfo {
   doc: string;
   setup: string[];
   deployed: "sim" | "ssh" | "operator" | null;
+  sshConfigured: boolean;
   analysis?: unknown; // sim truth of the interpreted program: twin visuals only, never used to judge
 }
 
@@ -42,7 +43,7 @@ export interface DeployResult {
 export async function getDut(): Promise<DutInfo | null> {
   let dut: DutInfo | null = null;
   try {
-    const d = await simGet<Partial<DutInfo> & { ok?: boolean }>("/api/dut");
+    const d = await simGet<Partial<DutInfo> & { ok?: boolean; ssh_configured?: boolean }>("/api/dut");
     if (d && d.ok !== false && typeof d.code === "string")
       dut = {
         name: d.name ?? "program.py",
@@ -55,6 +56,7 @@ export async function getDut(): Promise<DutInfo | null> {
         doc: d.doc ?? "",
         setup: d.setup ?? [],
         deployed: d.deployed ?? null,
+        sshConfigured: d.ssh_configured === true,
         analysis: d.analysis,
       };
   } catch {
@@ -64,9 +66,9 @@ export async function getDut(): Promise<DutInfo | null> {
   return dut;
 }
 
-export async function deployDut(code: string, name?: string): Promise<DeployResult> {
+export async function deployDut(code: string, name?: string, operatorConfirmed = false): Promise<DeployResult> {
   try {
-    const r = await simPost<DeployResult>("/api/dut/deploy", { code, name });
+    const r = await simPost<DeployResult>("/api/dut/deploy", { code, name, operator_confirmed: operatorConfirmed });
     void getDut();
     return r;
   } catch (e) {
@@ -75,9 +77,9 @@ export async function deployDut(code: string, name?: string): Promise<DeployResu
 }
 
 /** Put the original (buggy) program back. */
-export async function resetDut(): Promise<DeployResult> {
+export async function resetDut(operatorConfirmed = false): Promise<DeployResult> {
   try {
-    const r = await simPost<DeployResult>("/api/dut/reset");
+    const r = await simPost<DeployResult>("/api/dut/reset", { operator_confirmed: operatorConfirmed });
     void getDut();
     return r;
   } catch (e) {

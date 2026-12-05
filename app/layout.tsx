@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono, Tiny5 } from "next/font/google";
 import localFont from "next/font/local";
+import App from "@/components/App";
 import "./globals.css";
 
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
@@ -23,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} ${tiny5.variable} ${departure.variable}`}
     >
-      <body>{children}</body>
+      <body><App>{children}</App></body>
     </html>
   );
 }

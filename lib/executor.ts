@@ -5,7 +5,7 @@
 //   per measurement: instruments auto setup -> black probe on a reachable GND -> red probe on the signal ->
 //                    verify contact (switches + floating-input check, reseat) -> autoset if needed -> read -> lift red
 //   end: lift black, park both arms.
-import { captureCamera } from "./cameras";
+import { captureCamera, grabDmmFromTopCam, startUsb, topCamSeesDmm } from "./cameras";
 import { getDut, type DutInfo } from "./dut";
 import { DEFAULT_TOL, lintPlan } from "./lint";
 import {
@@ -40,7 +40,7 @@ let stopFlag = false;
 
 class AiOffline extends Error {}
 
-async function aiPost<T>(path: string, body: unknown): Promise<T> {
+export async function aiPost<T>(path: string, body: unknown): Promise<T> {
   const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
   if (r.status === 503) throw new AiOffline(data.error);
@@ -51,7 +51,8 @@ async function aiPost<T>(path: string, body: unknown): Promise<T> {
 const isSim = () => (useBench.getState().state?.mode ?? "sim") === "sim";
 /** Demo run (presentation / fast loop): sim ground truth + instrument interface, no AI vision. Set by generatePlan / runPlan. */
 let demoMode = false;
-const groundTruth = () => isSim() && (demoMode || useSettings.getState().simGroundTruth);
+let reuseMeterSetup = false;
+const groundTruth = () => isSim() && (demoMode || useSettings.getState().simGroundTruth || useBench.getState().aiConfigured === false);
 
 // ------------------------------------------------------------------------------------------ bench capabilities
 const sceneNow = () => useBench.getState().scene;
@@ -98,7 +99,9 @@ function parallaxCorrect(xr: number, yr: number, hMm: number, cam: number[] | un
 // ------------------------------------------------------------------------------------------ skills
 export async function locatePcb(): Promise<PcbLocation> {
   log("info", "Overview camera: locating fixture markers + PCB");
+  const { sceneVersion } = useBench.getState();
   const shot = await captureCamera("overview");
+  if (useBench.getState().sceneVersion !== sceneVersion) throw new Error("Board changed during camera capture");
   const res = await simPost<
     { ok: boolean; error?: string; camera_pos_mm: number[]; plane_z_mm: number } & Omit<PcbLocation, "crop">
   >("/api/vision/locate_pcb", { image: shot.image, fovy_deg: shot.fovy, px_per_mm: 8 });
@@ -120,6 +123,7 @@ export async function locatePcb(): Promise<PcbLocation> {
       crop.image,
     );
   } else log("warn", "Markers found but no board outline detected");
+  if (useBench.getState().sceneVersion !== sceneVersion) throw new Error("Board changed during localization");
   useBench.setState({ pcb });
   return pcb;
 }
@@ -140,11 +144,12 @@ function oracleTarget(p: ProbePoint): Target | null {
   const pad = sc.board.pads.find((x) => x.id === tok);
   if (!pad) return null;
   const b = sc.board;
-  const a = (b.pose.yaw_deg * Math.PI) / 180;
+  const pose = useBench.getState().state?.board?.pose ?? b.pose; // live (top-camera tracked) pose when available
+  const a = (pose.yaw_deg * Math.PI) / 180;
   const lx = pad.pos[0] / 1000 - b.size[0] / 2000,
     ly = pad.pos[1] / 1000 - b.size[1] / 2000;
-  const wx = b.pose.pos[0] + lx * Math.cos(a) - ly * Math.sin(a);
-  const wy = b.pose.pos[1] + lx * Math.sin(a) + ly * Math.cos(a);
+  const wx = pose.pos[0] + lx * Math.cos(a) - ly * Math.sin(a);
+  const wy = pose.pos[1] + lx * Math.sin(a) + ly * Math.cos(a);
   const f = worldToFixture(wx, wy);
   return { x_mm: +f.x.toFixed(2), y_mm: +f.y.toFixed(2), kind: padKind(pad.kind), confidence: 1, source: "sim-oracle", label: pad.label, height_mm: pad.z };
 }
@@ -200,7 +205,7 @@ async function locatePoint(p: ProbePoint) {
 }
 
 async function refinePoint(p: ProbePoint) {
-  if (!useSettings.getState().refinePins) return log("info", `${p.id}: gripper-cam refine disabled`);
+  if (groundTruth() || !useSettings.getState().refinePins || !camOn("gripper") || (!isSim() && !useSettings.getState().cameras.gripper.deviceId)) return log("info", `${p.id}: gripper-cam refine disabled`);
   const t = targetOf(p.id);
   if (!t) throw new Error("locate_point first");
   if (t.source === "sim-oracle") return log("info", `${p.id}: refine skipped (ground truth)`);
@@ -308,7 +313,7 @@ async function probeArm(arm: string, pointId: string, awayFrom: { x: number; y: 
   return out;
 }
 
-async function askOperator(title: string, text: string) {
+export async function askOperator(title: string, text: string) {
   log("warn", `Operator: ${text}`);
   const ok = await new Promise<boolean>((resolve) => useBench.setState({ operator: { title, text, resolve } }));
   useBench.setState({ operator: null });
@@ -320,7 +325,7 @@ async function setupInstruments(m: Measurement) {
   const want = setupFor(m, { hasScope: hasScope() });
   const operatorMode = useSettings.getState().instrumentSetup === "operator";
   const res = await simPost<{ applied: string[]; needs_operator: boolean; operator_text: string }>("/api/instruments/setup", want);
-  const needs = res.needs_operator || operatorMode;
+  const needs = (res.needs_operator && !(reuseMeterSetup && !hasScope())) || (!demoMode && operatorMode && !reuseMeterSetup);
   if (needs) await askOperator(`Instruments for ${m.title}`, res.operator_text);
   patch(m.id, { setup: { ...want, applied: res.applied, needs_operator: needs, operator_text: res.operator_text } });
   log("info", `${m.id} setup (${needs ? "operator" : "auto"}): ${res.operator_text}`);
@@ -420,8 +425,18 @@ async function verifyContact(m: Measurement) {
     if (st.ground_fault) throw new Error(st.ground_fault.msg);
     const sigSw = st.arms[sigArm]?.probe?.switch,
       refSw = st.arms[refArm]?.probe?.switch;
-    let fl = sigSw && refSw ? await floatingCheck() : { floating: true, why: `${!refSw ? "black" : "red"} probe contact switch open` };
-    if (fl.floating && sigSw && refSw && m.signal_kind === "switching") {
+    let fl = { floating: true, why: `${!refSw ? "black" : "red"} probe contact switch open` };
+    if (sigSw && refSw) {
+      // Demo still requires simulated physical contact on the intended terminals.
+      const expectedPad = (id: string) => /\[pad:([^\]]+)\]/.exec(useBench.getState().plan?.points.find((p) => p.id === id)?.target_query ?? "")?.[1];
+      if (demoMode && refOn && expectedPad(m.signal_point) && expectedPad(refOn.point_id)) {
+        const onPads = st.arms[sigArm].contact.pad === expectedPad(m.signal_point) && st.arms[refArm].contact.pad === expectedPad(refOn.point_id);
+        fl = { floating: !onPads, why: onPads ? "" : "a probe missed its screw terminal" };
+      } else {
+        fl = await floatingCheck();
+      }
+    }
+    if (!demoMode && fl.floating && sigSw && refSw && m.signal_kind === "switching") {
       log("info", `${m.id}: reading looks open, waiting for the signal to switch on before judging the contact`);
       if (await waitForLevel((expectedInterval(m) ?? 1) * 2.5 + 0.5)) fl = { floating: false, why: "" };
     }
@@ -498,18 +513,87 @@ export async function recordTimeline(m: Measurement): Promise<Timeline> {
       }
     }
   }
+  if (stopFlag || useBench.getState().state?.estop) throw new Error("Recording stopped");
   if (samples) return analyzeTimeline(samples, { source: "api", window_s: seconds });
   log("info", `${m.id}: no interface recording (${why}) → camera`);
   return recordTimelineFromCamera(m, seconds);
 }
 
-/**
- * SEAM for the next round: watch the DMM display with the "dmm" camera.
- * Plan: grab frames with timestamps for `seconds`, find the level changes by frame differencing of the display,
- * AI-read one frame per level (2 reads instead of one per frame), return analyzeTimeline(..., { source: "camera" }).
- */
-export async function recordTimelineFromCamera(_m: Measurement, _seconds: number): Promise<Timeline> {
-  throw new Error("camera timeline is not implemented yet: switch on the instrument interface (Settings) or run in simulation");
+/** Capture timestamps before OCR, so request latency never becomes relay timing. */
+export async function recordTimelineFromCamera(m: Measurement, seconds: number): Promise<Timeline> {
+  const viaTop = !camOn("dmm") && topCamSeesDmm();
+  if (!camOn("dmm") && !viaTop) throw new Error("No camera sees the multimeter: put it in the top camera's view");
+  const video = isSim() || viaTop ? null : await startUsb("dmm");
+  if (!isSim() && !viaTop && (!video || !video.videoWidth)) throw new Error("Assign the multimeter USB camera in Settings");
+  const frames: { t: number; image: ImageBitmap }[] = [];
+  const work = document.createElement("canvas");
+  work.width = 320;
+  work.height = viaTop ? 270 : 180; // top-cam crop of the meter is roughly square
+  const frame = work.getContext("2d")!;
+  const period = 160;
+  try {
+    const t0 = performance.now();
+    for (let i = 0; i * period < seconds * 1000 && !stopFlag; i++) {
+      const elapsed = performance.now() - t0;
+      if (elapsed < i * period) await sleep(i * period - elapsed);
+      if (stopFlag) break;
+      // Skip slots missed by a stalled tab instead of timestamping duplicate frames in a burst.
+      if (performance.now() - t0 >= (i + 1) * period) continue;
+      const t = (performance.now() - t0) / 1000;
+      if (video) {
+        frame.drawImage(video, 0, 0, work.width, work.height);
+      } else {
+        const img = new Image();
+        img.src = viaTop ? await grabDmmFromTopCam() : (await captureCamera("dmm")).image;
+        await img.decode();
+        frame.drawImage(img, 0, 0, work.width, work.height);
+      }
+      frames.push({ t, image: await createImageBitmap(work) });
+    }
+    if (stopFlag) throw new Error("Recording stopped");
+    log("ai", `${m.id}: reading ${frames.length} timestamped LCD frames`);
+    const sheets = [];
+    for (let base = 0; base < frames.length; base += 12) {
+      const group = frames.slice(base, base + 12);
+      const canvas = document.createElement("canvas");
+      canvas.width = 3 * work.width;
+      const row = work.height + 24;
+      canvas.height = Math.ceil(group.length / 3) * row;
+      const ctx = canvas.getContext("2d")!;
+      ctx.fillStyle = "#141414";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.font = "18px monospace";
+      ctx.fillStyle = "#fff";
+      group.forEach(({ image }, i) => {
+        const x = (i % 3) * work.width;
+        const y = Math.floor(i / 3) * row;
+        ctx.fillText(String(i + 1), x + 8, y + 18);
+        ctx.drawImage(image, x, y + 24);
+      });
+      sheets.push({ group, image: canvas.toDataURL("image/jpeg", 0.9) });
+    }
+    const model = sceneNow()?.instruments?.dmm?.model ?? "DC voltage meter";
+    const readings = await Promise.all(sheets.map(async ({ image, group }) => {
+      const { frames: values } = await aiPost<{ frames: { index: number; volts: number | null }[] }>(
+        "/api/ai/meter-frames", { image, count: group.length, model },
+      );
+      const unique = new Map<number, number>();
+      for (const { index, volts } of values) {
+        if (group[index - 1] && volts != null && Number.isFinite(volts)) unique.set(index, volts);
+      }
+      return group.flatMap(({ t }, i): [number, number][] => unique.has(i + 1) ? [[t, unique.get(i + 1)!]] : []);
+    }));
+    if (stopFlag) throw new Error("Recording stopped");
+    const samples = readings.flat();
+    const maxGap = Math.min(0.65, (expectedInterval(m) ?? 1) * 0.65);
+    const gaps = samples.map(([t], i) => t - (samples[i - 1]?.[0] ?? 0));
+    if (samples.length < seconds * 4 || Math.max(...gaps, seconds - (samples.at(-1)?.[0] ?? 0)) > maxGap) {
+      throw new Error("The LCD was unreadable for too much of the capture. Fill the meter camera view with the display, remove glare and lock the DC voltage range.");
+    }
+    return analyzeTimeline(samples, { source: "camera", window_s: seconds, image: sheets[0]?.image });
+  } finally {
+    frames.forEach(({ image }) => image.close());
+  }
 }
 
 async function readDmm(m: Measurement, mode: string) {
@@ -519,18 +603,25 @@ async function readDmm(m: Measurement, mode: string) {
     const api = await simGet<{ ok: boolean } & Partial<DmmState>>("/api/instruments/dmm").catch(() => null);
     if (api?.ok) out.api = api as Record<string, unknown>;
   }
-  if (camOn("dmm") && aiVision()) {
+  // Vision only when needed (saves tokens): a meter camera if there is one, else the top-cam crop of the meter,
+  // and the top cam only when no instrument interface gave a value (the hackathon EX330 has none).
+  const viaTop = !camOn("dmm") && topCamSeesDmm() && !out.api;
+  if ((camOn("dmm") || viaTop) && aiVision()) {
     try {
-      const shot = await captureCamera("dmm");
-      out.image = shot.image;
+      const image = viaTop ? await grabDmmFromTopCam() : (await captureCamera("dmm")).image;
+      out.image = image;
       const model = sceneNow()?.instruments?.dmm?.model;
-      out.vision = (await aiPost<{ reading: DmmReading }>("/api/ai/read", { instrument: "dmm", image: shot.image, hint: `expected mode ${mode}${model ? `, meter: ${model}` : ""}` })).reading;
+      out.vision = (await aiPost<{ reading: DmmReading }>("/api/ai/read", {
+        instrument: "dmm", image, detail: viaTop ? "low" : "high",
+        hint: `expected mode ${mode}${model ? `, meter: ${model}` : ""}${viaTop ? ". Top-down crop of the meter lying on the desk (display may be rotated or partly cut off)" : ""}`,
+      })).reading;
+      if (out.vision && !out.vision.readable && /[µu]?A\b|Ω|ohm/i.test(out.vision.display_text)) log("warn", `DMM ${m.id}: meter is not on volts (shows "${out.vision.display_text}") - turn the dial to V`);
     } catch (e) {
-      if (!(e instanceof AiOffline)) log("warn", `DMM vision: ${(e as Error).message}`);
+      if (!(e instanceof AiOffline)) log("warn", `DMM vision${viaTop ? " (top cam)" : ""}: ${(e as Error).message}`);
     }
   }
   patch(m.id, { dmm: out });
-  log("ok", `DMM ${m.id}: camera ${out.vision?.readable ? out.vision.display_text : "–"} · ${out.api ? `${apiName()} ${(out.api as { text?: string }).text ?? "–"}` : "no interface reading"}`, out.image);
+  log("ok", `DMM ${m.id}: ${viaTop ? "top cam" : "camera"} ${out.vision?.readable ? out.vision.display_text : "–"} · ${out.api ? `${apiName()} ${(out.api as { text?: string }).text ?? "–"}` : "no interface reading"}`, out.image);
 }
 
 async function readScope(m: Measurement) {
@@ -585,7 +676,8 @@ async function runStep(step: Step, plan: Plan) {
   };
   switch (step.skill) {
     case "locate_pcb":
-      return void (await locatePcb());
+      if (!groundTruth()) await locatePcb();
+      return;
     case "locate_point":
       return locatePoint(needP());
     case "refine_point":
@@ -803,29 +895,42 @@ function lintContext() {
  * Plan the test. fromSpec: no prompt needed, the tests come from the program on the board and its spec.
  * demo: presentation / fast loop (sim ground truth, no AI vision).
  */
-export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean } = {}) {
+interface QuickCheck {
+  padId: string;
+  expectation: Expectation;
+}
+
+export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number }; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
   const st = useBench.getState();
-  if (st.planning || st.running) return;
+  if (st.planning || st.running || st.benchSwitching) return;
   demoMode = Boolean(opts.demo);
   useBench.setState({ planning: true, plan: null, planSource: null, lint: [], report: null, results: {}, targets: {}, stepStatus: [], currentStep: -1 });
   try {
-    const dut = st.dut ?? (await getDut());
+    const dut = st.dut ?? (opts.quick ? null : await getDut());
     const fromSpec = Boolean(opts.fromSpec && dut);
+    if (opts.fromSpec && !dut) throw new Error("The current board has no program specification.");
     const prompt = fromSpec ? "" : st.prompt;
-    let pcb = st.pcb;
-    try {
-      pcb = await locatePcb();
-    } catch (e) {
-      log("warn", `Board not found by the overview camera (${(e as Error).message}). Planning from the photo only.`);
-    }
     let ai: PlanAI;
-    let source: "ai" | "netlist" = "ai";
-    if (groundTruth()) {
+    let source: NonNullable<typeof st.planSource> = "ai";
+    if (opts.quick) {
+      ai = fallbackPlan("", { quick: opts.quick, visual: !groundTruth() });
+      source = "quick";
+    } else if (fromSpec && dut?.spec.checks.length) {
+      // The board maps named nets to labeled terminals. The firmware cannot change the acceptance criteria.
+      ai = fallbackPlan("", { fromSpec: true, interval: opts.verification?.interval, visual: !groundTruth() });
+      source = opts.verification ? "verification" : "spec";
+    } else if (groundTruth()) {
       log("info", "Sim ground-truth mode: plan from the board netlist");
       ai = fallbackPlan(prompt, { fromSpec });
       source = "netlist";
     } else
       try {
+        let pcb = st.pcb;
+        try {
+          pcb = await locatePcb();
+        } catch (e) {
+          log("warn", `Board not found by the overview camera (${(e as Error).message}). Planning from the photo only.`);
+        }
         log("ai", fromSpec ? "Deriving the tests from the program on the board and its spec…" : "Planning the test from the board image and your request…");
         ai = (
           await aiPost<{ plan: PlanAI }>("/api/ai/plan", {
@@ -850,6 +955,7 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean } 
     const nf = notes.filter((n) => n.level === "fixed").length,
       nw = notes.filter((n) => n.level === "warn").length;
     log(nw ? "warn" : "ok", `Plan: ${plan.measurements.length} measurements on ${plan.points.length} points, ${plan.steps.length} steps · plan check: ${nf} fixed, ${nw} warning${nw === 1 ? "" : "s"}`);
+    return plan;
   } catch (e) {
     log("error", `Planning failed: ${(e as Error).message}`);
   } finally {
@@ -881,11 +987,17 @@ export function editPlan(change: (p: PlanAI) => PlanAI) {
 const ALWAYS = new Set<Step["skill"]>(["lift_signal", "lift_reference", "home"]);
 
 /** Run the plan. demo: presentation / fast loop (sim ground truth + instrument interface, no AI vision). report: false skips the report. */
-export async function runPlan(opts: { demo?: boolean; report?: boolean } = {}) {
-  const { plan, running } = useBench.getState();
-  if (!plan || running) return;
+export async function runPlan(opts: { demo?: boolean; report?: boolean; reuseMeterSetup?: boolean; onStep?: (step: Step) => void; onReading?: (repeat: () => Promise<void>) => Promise<void> } = {}) {
+  const { plan, running, benchSwitching } = useBench.getState();
+  if (!plan || running || benchSwitching) return;
+  const bench = useBench.getState();
+  if (bench.state?.mode === "real" && !bench.scene?.arms.every((arm) => bench.state?.hardware?.arms.includes(arm.name))) {
+    log("error", "Both physical ElRobot servo buses must be connected.");
+    return;
+  }
   demoMode = Boolean(opts.demo);
   stopFlag = false;
+  reuseMeterSetup = Boolean(opts.reuseMeterSetup);
   refOn = null;
   sigDown = false;
   useBench.setState({ running: true, runStartedAt: Date.now(), report: null, results: {}, stepStatus: plan.steps.map(() => "pending"), currentStep: -1 });
@@ -898,10 +1010,19 @@ export async function runPlan(opts: { demo?: boolean; report?: boolean } = {}) {
       setStatus("skipped");
       continue;
     }
+    opts.onStep?.(step);
     useBench.setState({ currentStep: i });
     setStatus("running");
     try {
       await runStep(step, plan);
+      if (step.skill === "read_instruments" && opts.onReading && !stopFlag) {
+        const measurement = plan.measurements.find((m) => m.id === step.measurement_id)!;
+        await opts.onReading(async () => {
+          if (stopFlag) throw new Error("Stopped");
+          await verifyContact(measurement);
+          await readInstruments(measurement);
+        });
+      }
       setStatus("done");
     } catch (e) {
       const msg = (e as Error).message;
@@ -927,7 +1048,7 @@ export async function runPlan(opts: { demo?: boolean; report?: boolean } = {}) {
 }
 
 export async function makeReport() {
-  const { plan, prompt, dut } = useBench.getState();
+  const { plan, planSource, prompt, dut } = useBench.getState();
   if (!plan) return;
   evaluate(plan, useBench.getState().results);
   const res = useBench.getState().results;
@@ -954,11 +1075,11 @@ export async function makeReport() {
       if (demoMode) throw new AiOffline("demo run");
       report = (
         await aiPost<{ report: Report }>("/api/ai/report", {
-          prompt: prompt || (dut ? `Verify the program against its spec: ${dut.spec.text}` : ""),
+          prompt: planSource === "quick" ? "Evaluate the manually defined measurement and its limits." : prompt || (dut ? `Verify the program against its spec: ${dut.spec.text}` : ""),
           plan: { ...plan, steps: undefined },
           results: slim,
           board_summary: plan.board_summary,
-          spec: dut?.spec.text ?? null,
+          spec: planSource === "quick" ? null : dut?.spec.text ?? null,
         })
       ).report;
     } catch (e) {
@@ -979,23 +1100,34 @@ export async function stopRun() {
 }
 
 // ------------------------------------------------------------------------------------------ offline plan
-const isGroundNet = (n: string | null) => ["GND", "AGND", "DGND", "PGND", "0V", "VSS"].includes((n ?? "").toUpperCase()) || (n ?? "").toUpperCase().startsWith("GND");
+export const isGroundNet = (n: string | null) => ["GND", "AGND", "DGND", "PGND", "0V", "VSS"].includes((n ?? "").toUpperCase()) || (n ?? "").toUpperCase().startsWith("GND");
 const RELAY_WORDS = ["one", "two", "three"];
 
 /** Keyword plan using the sim's ground-truth netlist (demo without an OpenAI key, ground-truth mode). */
-export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean } = {}): PlanAI {
-  const b = useBench.getState().scene!.board;
+export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?: boolean; interval?: number; quick?: QuickCheck } = {}): PlanAI {
+  const b = useBench.getState().scene?.board;
+  if (!b) throw new Error("No board is loaded.");
   const dut = useBench.getState().dut;
   const p = prompt.toLowerCase();
   type Pad = (typeof b.pads)[number];
   const points: ProbePoint[] = [];
   const ms: Measurement[] = [];
+  const pointIds = new Map<string, string>();
   const pointFor = (pad: Pad, ground: boolean) => {
-    const q = `[pad:${pad.id}]`;
-    const have = points.find((x) => x.target_query.includes(q));
-    if (have) return have.id;
+    const have = pointIds.get(pad.id);
+    if (have) return have;
     const id = `${ground ? "g" : "s"}${points.filter((x) => x.is_ground === ground).length + 1}`;
-    points.push({ id, label: `${pad.label} (${pad.ref})`, target_query: `${pad.label} on ${pad.ref} ${q}`, target_kind: padKind(pad.kind), is_ground: ground });
+    const ordinal = Number(pad.id.split(".").at(-1));
+    let query = `${pad.label} on ${pad.ref}`;
+    if (b.id === "automation_hat" && pad.net === "RELAY1_COM") {
+      query = "Center screw (COM) of the terminal block for relay 1. Read the RELAY 1 and COM markings. Target the center of the screw head.";
+    } else if (b.id === "automation_hat" && ground) {
+      query = pad.ref === "T1"
+        ? `GND screw in the paired power GND terminals, ${ordinal === 10 ? "closer to" : "farther from"} the relay terminals. Target the screw head.`
+        : `GND screw next to the ${ordinal === 4 ? "digital output" : "digital input"} group. Target the screw head.`;
+    }
+    points.push({ id, label: `${pad.label} (${pad.ref})`, target_query: opts.visual ? query : `${query} [pad:${pad.id}]`, target_kind: padKind(pad.kind), is_ground: ground });
+    pointIds.set(pad.id, id);
     return id;
   };
   const grounds = b.pads.filter((x) => isGroundNet(x.net));
@@ -1004,7 +1136,14 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean } = {}):
     grounds
       .map((g) => ({ g, d: Math.hypot(g.pos[0] - pad.pos[0], g.pos[1] - pad.pos[1]) }))
       .filter((o) => o.d > (pad.kind === "screw_terminal" ? 6.9 : 5))
-      .sort((a, c) => a.d - c.d)
+      .sort((a, c) => {
+        // The separated side-terminal ground gives the two Automation HAT wrists clearance.
+        if (pad.net === "RELAY1_COM") {
+          const preference = Number(c.g.id === "T2.4") - Number(a.g.id === "T2.4");
+          if (preference) return preference;
+        }
+        return a.d - c.d;
+      })
       .slice(0, 3)
       .map((o) => pointFor(o.g, true));
   const doneNets = new Set<string>();
@@ -1041,6 +1180,17 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean } = {}):
     );
   };
 
+  if (opts.quick) {
+    const { padId, expectation } = opts.quick;
+    const pad = b.pads.find((item) => item.id === padId);
+    if (!pad || isGroundNet(pad.net)) throw new Error("Select a signal terminal on the current board.");
+    const { quantity } = expectation;
+    const kind = quantity === "toggle_interval" ? "switching" : quantity === "frequency" ? "waveform" : "dc_level";
+    push(pad, `${pad.label} (${pad.ref})`, "Measure the selected terminal against ground.", kind, [expectation]);
+    if (!ms[0].reference_points.length) throw new Error("The selected terminal has no ground point with sufficient probe clearance.");
+    return { board_summary: b.name, assumptions: [], points, measurements: ms, safety_notes: [] };
+  }
+
   // 1) program on the board + spec: one measurement per net named in the spec checks
   const relayN = /relay\s*#?\s*([123]|one|two|three)/.exec(p)?.[1];
   const relayIdx = relayN ? (/\d/.test(relayN) ? +relayN : RELAY_WORDS.indexOf(relayN) + 1) : null;
@@ -1050,14 +1200,21 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean } = {}):
     for (const net of nets) {
       const pad = b.pads.find((x) => x.net === net);
       const cs = dut.spec.checks.filter((c) => c.net === net);
-      if (!pad) continue;
+      if (!pad) {
+        if (opts.fromSpec) throw new Error(`No probe point for spec net ${net}`);
+        continue;
+      }
+      if (opts.fromSpec && !refsFor(pad).length) throw new Error(`No GND point for spec net ${net}`);
       const switching = cs.some((c) => c.quantity === "toggle_interval");
+      const interval = opts.interval;
       push(
         pad,
         cs.find((c) => c.quantity === "toggle_interval")?.label.replace(/\s*toggle interval/i, " switching") ?? cs[0].label,
-        `Spec: ${dut.spec.text}`,
+        `Verify ${net} against the specification.`,
         switching ? "switching" : "dc_level",
-        cs.map((c) => ({ quantity: c.quantity, nominal: c.nominal, min: c.min, max: c.max, unit: c.unit })),
+        cs.map((c) => interval != null && c.quantity === "toggle_interval"
+          ? { quantity: c.quantity, nominal: interval, min: null, max: null, unit: c.unit }
+          : { quantity: c.quantity, nominal: c.nominal, min: c.min, max: c.max, unit: c.unit }),
       );
     }
   }
@@ -1068,7 +1225,7 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean } = {}):
   }
   // 3) supply rails
   const rails = ["VCC", "5V", "5V0", "VBUS", "3V3", "VIN"].filter((n) => b.nets[n]?.type === "dc" && (b.nets[n] as { v: number }).v > 1);
-  if (/vcc|vdd|supply|power|rail|5v|3v3|volt/.test(p) || (!p.trim() && !ms.length))
+  if (/vcc|vdd|supply|power|rail|5v|3v3|volt/.test(p) || (!opts.fromSpec && !p.trim() && !ms.length))
     for (const n of rails.slice(0, /vcc/.test(p) ? 1 : 3)) {
       const pad = b.pads.find((x) => x.net === n);
       if (pad) add(pad, `${n} rail`, "supply rail");
@@ -1080,8 +1237,11 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean } = {}):
     if (pad) add(pad, `Signal on pin ${pin}`, "signal check");
   }
   return {
-    board_summary: `${b.name} (plan from the sim netlist${dut && ms.some((m) => m.why.startsWith("Spec")) ? ` and the spec of ${dut.name}` : ""})`,
-    assumptions: ["Probe points come from the simulator's board layout (no vision). Ground references are the nearest GND points at least 2 pitches away."],
+    board_summary: opts.fromSpec ? `${b.name} · ${opts.interval == null ? dut?.spec.text ?? "" : `Relay 1 toggles every ${opts.interval} s`}` : `${b.name} · sim netlist`,
+    assumptions: [
+      ...(opts.fromSpec ? dut?.setup ?? [] : []),
+      opts.visual ? "The cameras locate named terminals on the physical board." : "The simulator supplies the coordinates of the named probe points.",
+    ],
     points,
     measurements: ms,
     safety_notes: [],

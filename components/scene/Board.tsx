@@ -1,10 +1,12 @@
 "use client";
 // Fixture plate with ArUco markers + procedural photoreal PCB (soldermask/silk/copper texture + 3D parts).
 import { RoundedBox, useTexture } from "@react-three/drei";
-import type { ThreeEvent } from "@react-three/fiber";
+import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
-import { SIM_URL } from "@/lib/sim";
+import { setHoverCursor } from "@/lib/cursor";
+import { placeBoard } from "@/lib/nudge";
+import { poses, SIM_URL } from "@/lib/sim";
 import { useBench } from "@/lib/store";
 import { canvasTexture, deg, hashStr, rng, Y_TO_Z } from "@/lib/three-utils";
 import type { BoardComponent, BoardMeta, BoardPad, SceneMeta } from "@/lib/types";
@@ -544,6 +546,7 @@ function Pcb({ b }: { b: BoardMeta }) {
   }, [b]);
   const onClick = (e: ThreeEvent<MouseEvent>) => {
     if (useBench.getState().page !== "manual" || e.delta > 4) return;
+    if (e.altKey || e.ctrlKey) return; // Alt/Ctrl+click = move the board (handled on the fixture group)
     e.stopPropagation();
     let fixture: THREE.Object3D | null = e.object;
     while (fixture && !fixture.userData.fixture) fixture = fixture.parent;
@@ -553,7 +556,14 @@ function Pcb({ b }: { b: BoardMeta }) {
   };
   return (
     <group>
-      <mesh position={[0, 0, -t / 2]} castShadow receiveShadow onClick={onClick}>
+      <mesh
+        position={[0, 0, -t / 2]}
+        castShadow
+        receiveShadow
+        onClick={onClick}
+        onPointerMove={() => setHoverCursor(useBench.getState().page === "manual" ? "crosshair" : null)}
+        onPointerOut={() => setHoverCursor(null)}
+      >
         <boxGeometry args={[W, H, t]} />
         <meshStandardMaterial attach="material-0" color="#cbbf93" roughness={0.7} />
         <meshStandardMaterial attach="material-1" color="#cbbf93" roughness={0.7} />
@@ -579,7 +589,7 @@ function Pcb({ b }: { b: BoardMeta }) {
 const ARUCO_PX = 400,
   ARUCO_BORDER = 66,
   SHOW = 1.2; // visible plane = 1.2 x marker size
-function Marker({ id, center, size, z }: { id: number; center: [number, number]; size: number; z: number }) {
+function Marker({ id, center, size, z, rot = 0 }: { id: number; center: [number, number]; size: number; z: number; rot?: number }) {
   const tex = useTexture(`${SIM_URL}/api/aruco/${id}.png`);
   useMemo(() => {
     const full = (ARUCO_PX + 2 * ARUCO_BORDER) / ARUCO_PX; // texture width in marker sizes
@@ -592,8 +602,30 @@ function Marker({ id, center, size, z }: { id: number; center: [number, number];
     tex.needsUpdate = true;
   }, [tex]);
   return (
-    <mesh position={[center[0], center[1], z]} receiveShadow>
+    <mesh position={[center[0], center[1], z]} rotation={[0, 0, deg(rot)]} receiveShadow>
       <planeGeometry args={[size * SHOW, size * SHOW]} />
+      <meshStandardMaterial map={tex} roughness={0.85} />
+    </mesh>
+  );
+}
+
+/** Desk calibration checkerboard (hackathon rig). The square at the (-x, +y) corner is black, as on the real sheet (checked against the top cam). */
+function Checker({ c, z }: { c: NonNullable<SceneMeta["fixture"]["checker"]>; z: number }) {
+  const [nx, ny] = c.squares;
+  const tex = useMemo(() => {
+    const px = 64;
+    const t = canvasTexture(nx * px, ny * px, (g) => {
+      g.fillStyle = "#fbfbf8";
+      g.fillRect(0, 0, nx * px, ny * px);
+      g.fillStyle = "#151515";
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) if ((i + j) % 2 === 0) g.fillRect(i * px, j * px, px, px);
+    });
+    t.magFilter = THREE.NearestFilter;
+    return t;
+  }, [nx, ny]);
+  return (
+    <mesh position={[c.center[0], c.center[1], z]} rotation={[0, 0, deg(c.rot_deg ?? 0)]} receiveShadow>
+      <planeGeometry args={[nx * c.square, ny * c.square]} />
       <meshStandardMaterial map={tex} roughness={0.85} />
     </mesh>
   );
@@ -603,7 +635,27 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
   const fx = scene.fixture;
   const b = scene.board;
   const fixtureRef = useRef<THREE.Group>(null);
+  const boardRef = useRef<THREE.Group>(null);
   const [fw, fd, fh] = fx.size;
+  useFrame(() => {
+    const g = boardRef.current;
+    const id = scene.pcb_body;
+    if (!g || id == null || !poses.nbody || id >= poses.nbody) return;
+    const x = poses.xpos[id * 3] - fx.pos[0],
+      y = poses.xpos[id * 3 + 1] - fx.pos[1];
+    const fa = -deg(fx.yaw_deg);
+    g.position.set(x * Math.cos(fa) - y * Math.sin(fa), x * Math.sin(fa) + y * Math.cos(fa), b.top_z);
+    const yaw = 2 * Math.atan2(poses.xquat[id * 4 + 3], poses.xquat[id * 4]); // pure yaw quaternion (w, x, y, z)
+    g.rotation.set(0, 0, yaw + fa);
+  });
+  // Alt+click (or Ctrl+click: some Linux desktops grab Alt+click) anywhere on the fixture = move the board centre there
+  const onPlace = (e: ThreeEvent<MouseEvent>) => {
+    if (!(e.altKey || e.ctrlKey) || e.delta > 4 || !fixtureRef.current) return;
+    e.stopPropagation();
+    e.nativeEvent.preventDefault();
+    const p = fixtureRef.current.worldToLocal(e.point.clone());
+    void placeBoard(p.x * 1000, p.y * 1000);
+  };
   // board pose relative to the fixture frame
   const a = -deg(fx.yaw_deg);
   const dx = b.pose.pos[0] - fx.pos[0],
@@ -641,7 +693,7 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
     [],
   );
   return (
-    <group ref={fixtureRef} position={[fx.pos[0], fx.pos[1], 0]} rotation={[0, 0, deg(fx.yaw_deg)]} userData={{ fixture: true }}>
+    <group ref={fixtureRef} position={[fx.pos[0], fx.pos[1], 0]} rotation={[0, 0, deg(fx.yaw_deg)]} userData={{ fixture: true }} onClick={onPlace}>
       <RoundedBox args={[fw, fd, fh]} radius={0.0015} position={[0, 0, fh / 2]} castShadow receiveShadow>
         <meshStandardMaterial color={fx.style === "baseboard" ? "#efefec" : "#e6e6e2"} roughness={0.7} />
       </RoundedBox>
@@ -659,11 +711,12 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
           <meshStandardMaterial map={plateTex} roughness={0.75} />
         </mesh>
       )}
+      {fx.checker && <Checker c={fx.checker} z={fh + 0.00008} />}
       {fx.markers.map((m) => (
-        <Marker key={m.id} id={m.id} center={m.center} size={m.size} z={fh + 0.0001} />
+        <Marker key={m.id} id={m.id} center={m.center} size={m.size} rot={m.rot_deg ?? 0} z={fh + 0.0001} />
       ))}
-      {/* board in fixture frame */}
-      <group position={[lx, ly, b.top_z]} rotation={[0, 0, deg(b.pose.yaw_deg - fx.yaw_deg)]}>
+      {/* board in fixture frame (follows the streamed PCB body: live top-camera tracking moves it) */}
+      <group ref={boardRef} position={[lx, ly, b.top_z]} rotation={[0, 0, deg(b.pose.yaw_deg - fx.yaw_deg)]}>
         <Pcb b={b} />
         {[-1, 1].map((sx) =>
           [-1, 1].map((sy) => (

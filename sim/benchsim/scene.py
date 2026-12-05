@@ -63,7 +63,8 @@ def list_benches() -> list[dict]:
 def load_bench(bench_id: str) -> dict:
     for b in list_benches():
         if b["id"] == bench_id:
-            return load_config(CONFIG_DIR / b["file"])
+            from .topcam import apply_calibration   # measured desk layout + real top-camera pose, if calibrated
+            return apply_calibration(load_config(CONFIG_DIR / b["file"]))
     raise FileNotFoundError(f"unknown bench '{bench_id}' (have {[b['id'] for b in list_benches()]})")
 
 
@@ -110,6 +111,8 @@ def _robot_tree(prefix: str, tool: dict, grip: dict, color: str | None = None) -
     onto the probe carrier (the jaw slide joints are removed = the gripper servo holds them clamped)."""
     root = ET.parse(RAW_ROBOT).getroot()
     stock = grip.get("style") == "stock"          # stock gripper pinching a plain multimeter probe
+    holder = grip.get("style") == "holder"        # printed probe holder on the motor-7 horn (no gripper at all)
+    stock = stock or holder                       # holder: keep stock meshes, the gripper parts get stripped below
     jaws = {} if stock else JAWS
     link_rgba = rgba_hex(color) if color else "0.86 0.87 0.88 1"
     jaw_rgba = link_rgba if stock else JAW_RGBA
@@ -122,6 +125,9 @@ def _robot_tree(prefix: str, tool: dict, grip: dict, color: str | None = None) -
             m.set("name", new)
             m.set("file", f"{new}.stl")
         assets.append(m)
+    if holder:
+        assets.append(ET.Element("mesh", name=grip["mesh"], content_type="model/stl", file=f"{grip['mesh']}.stl",
+                                 scale="0.001 0.001 0.001"))
     for c in CARRIERS:
         assets.append(ET.Element("mesh", name=c, content_type="model/stl", file=f"{c}.stl", scale="0.001 0.001 0.001"))
     wb = copy.deepcopy(root.find("worldbody"))
@@ -146,7 +152,7 @@ def _robot_tree(prefix: str, tool: dict, grip: dict, color: str | None = None) -
                         # clamp the jaw: move its body along the slide axis by the closing stroke
                         ax = np.array([float(x) for x in child.get("axis").split()])
                         lo, hi = (float(x) for x in child.get("range").split())
-                        q = grip["jaw_stroke"] * (1 if hi > 0 else -1)
+                        q = grip.get("jaw_stroke", 0.0) * (1 if hi > 0 else -1)
                         pos = np.array([float(x) for x in el.get("pos", "0 0 0").split()])
                         el.set("pos", f(pos + ax * q))
                     el.remove(child)
@@ -158,7 +164,7 @@ def _robot_tree(prefix: str, tool: dict, grip: dict, color: str | None = None) -
                 child.set("gravcomp", "1")
                 walk(child, depth + 1, True)
                 if name == GRIPPER_BODY:
-                    _add_tool(child, prefix, tool, grip)
+                    (_add_holder if holder else _add_tool)(child, prefix, tool, grip)
             elif child.tag == "frame":
                 walk(child, depth, in_body)
 
@@ -227,6 +233,67 @@ def _add_tool(gb: ET.Element, prefix: str, tool: dict, grip: dict):
                   pos=f([x, grip.get("handle_y0", 0.064) - 0.004, -0.004] if stock else [x, 0.066, -0.0135]), size="0.002", group="4")
 
 
+def _holder_frame(grip: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Holder STL (mm) -> gripper-base frame. Returns (R, t) of the mesh and (R, t) of the probe frame
+    (origin = clip front face centre, +y = toward the needle, +z = clip opening)."""
+    a = -np.array([-0.017144, -0.999812, 0.009029])        # motor-7 axis out of the horn (rev_motor_07, flipped)
+    a /= np.linalg.norm(a)
+    hy = np.array([0.0, 0.0, 1.0]) - a[2] * a               # STL +y -> gripper +z (needle tilts to -z)
+    hy /= np.linalg.norm(hy)
+    r = math.radians(grip.get("roll_deg", 0.0))
+    hz = np.cross(a, hy)
+    hy, hz = math.cos(r) * hy + math.sin(r) * hz, -math.sin(r) * hy + math.cos(r) * hz
+    R = np.column_stack([a, hy, hz])
+    t = -R @ np.array(grip["horn_center"]) / 1000.0         # horn centre on the joint axis = body origin
+    d = R @ (np.array(grip["bore_dir"], float) / np.linalg.norm(grip["bore_dir"]))
+    tz = hz - (hz @ d) * d
+    tz /= np.linalg.norm(tz)
+    Rt = np.column_stack([np.cross(d, tz), d, tz])
+    tt = R @ np.array(grip["bore_front"]) / 1000.0 + t
+    return R, t, Rt, tt
+
+
+def _add_holder(gb: ET.Element, prefix: str, tool: dict, grip: dict):
+    """Printed multimeter-probe holder bolted on the motor-7 horn, probe snapped into its C-clip.
+    Strips the stock gripper (base, motor 8, gear, jaws) from the gripper body; the body keeps its name so the
+    kinematics / camera mounts still find it."""
+    for c in list(gb):
+        if c.tag in ("geom", "frame", "body", "inertial"):
+            gb.remove(c)
+    ET.SubElement(gb, "inertial", pos="0.015 0.012 0", mass="0.03", diaginertia="1e-5 1e-5 1e-5")   # holder + probe
+    R, t, Rt, tt = _holder_frame(grip)
+    ET.SubElement(gb, "geom", name=f"{prefix}tool_holder", type="mesh", mesh=grip["mesh"], pos=f(t), quat=f(mat2quat(R)),
+                  rgba=PRINT_RGBA, **ARM)   # convex hull is fine for collisions (35 x 47 x 19 mm block)
+    fr = ET.SubElement(gb, "frame", pos=f(tt), quat=f(mat2quat(Rt)))
+    tip = grip["tip_y"]
+    comp = grip["compliance"]
+    k = comp["rate_n_per_mm"] * 1000.0
+    pb = ET.SubElement(fr, "body", name=f"{prefix}probe", gravcomp="1")
+    ET.SubElement(pb, "inertial", pos=f([0, tip - 0.08, 0]), mass="0.02", diaginertia="3e-5 3e-7 3e-5")
+    ET.SubElement(pb, "joint", name=f"{prefix}probe_slide", type="slide", axis="0 -1 0", range=f([0, comp["travel"]]),
+                  stiffness=f(k), springref=f(-comp["preload_n"] / k), damping="2.0", armature="0.002",
+                  solreflimit="0.004 1")
+    col = rgba_hex(tool["handle_color"])
+    grey = "0.45 0.46 0.47 1"
+    steel = "0.82 0.82 0.84 1"
+    r = grip["carrier_d"] / 2
+    # measured probe (mm from the needle tip): strain relief 142-123, grip Ø9.5 123-44, neck 44-37, guard Ø15 37-31,
+    # red nose 31-13, steel needle 13-0
+    for name, rad, y0, y1, rgba, c in [
+        ("probe_relief", 0.0035, 0.142, 0.123, grey, ARM), ("probe_handle", r, 0.123, 0.0437, grey, ARM),
+        ("probe_neck", 0.004, 0.0437, 0.0367, grey, ARM), ("probe_guard", 0.0075, 0.0367, 0.0311, grey, NOCOL),
+        ("probe_nose", 0.0035, 0.0311, 0.0134, col, ARM), ("probe_shaft", 0.00075, 0.0134, 0.009, steel, ARM)]:
+        ET.SubElement(pb, "geom", name=f"{prefix}{name}", type="cylinder", size=f(rad),
+                      fromto=f([0, tip - y0, 0, 0, tip - y1, 0]), rgba=rgba, **c)
+    ET.SubElement(pb, "geom", name=f"{prefix}probe_tip", type="capsule", size="0.0006",
+                  fromto=f([0, tip - 0.009, 0, 0, tip - 0.0006, 0]), rgba=steel,
+                  friction="1.0 0.005 0.0001", condim="4", **ARM)
+    ET.SubElement(pb, "site", name=f"{prefix}needle", pos=f([0, tip, 0]), size="0.0005", group="4")
+    ET.SubElement(fr, "site", name=f"{prefix}tcp", pos=f([0, tip, 0]), quat="0.7071068 -0.7071068 0 0",
+                  size="0.002", rgba="0 1 0 0.6", group="4")
+    ET.SubElement(fr, "site", name=f"{prefix}cable_anchor", pos=f([0, tip - 0.142, 0]), size="0.002", group="4")
+
+
 # ----------------------------------------------------------------------------- environment
 
 def _box(parent, name, center, half, rgba="0.8 0.8 0.8 1", col=ENV, quat=None, group="3"):
@@ -276,7 +343,8 @@ def _environment(wb: ET.Element, cfg: dict, meta: dict):
     _box(fb, "fixture_plate", [0, 0, fh / 2], [fw / 2, fd / 2, fh / 2], rgba="0.92 0.92 0.9 1")
     ms = fx["marker_size"]
     if fx.get("markers"):      # explicit layout (printed sheets taped to a base board): [{id, center: [x, y]}] in m
-        markers = [{"id": mk["id"], "center": list(mk["center"]), "size": mk.get("size", ms)} for mk in fx["markers"]]
+        markers = [{"id": mk["id"], "center": list(mk["center"]), "size": mk.get("size", ms), "rot_deg": mk.get("rot_deg", 0),
+                    **({"inferred": True} if mk.get("inferred") else {})} for mk in fx["markers"]]
     else:                      # one marker in each corner of the plate
         ins = fx["marker_inset"]
         cx, cy = fw / 2 - ins - ms / 2, fd / 2 - ins - ms / 2
@@ -324,12 +392,12 @@ def _board(wb: ET.Element, cfg: dict, board: dict, meta: dict):
     bc = cfg["board"]
     plate_top = fx["size"][2]
     t = board["thickness"] / 1000
-    under = board.get("stack_below", 0.0) / 1000      # e.g. the Raspberry Pi under a HAT
+    under = board.get("stack_below", 0.0) / 1000      # e.g. the Pi Zero + its printed holder under a HAT
     top_z = plate_top + fx["standoff"] + under + t
     ox, oy = rot2d(bc["offset"][0], bc["offset"][1], fx["yaw_deg"])
     pos = [fx["pos"][0] + ox, fx["pos"][1] + oy, top_z]
     yaw = fx["yaw_deg"] + bc.get("yaw_deg", 0)
-    body = ET.SubElement(wb, "body", name="pcb", pos=f(pos), quat=f(yaw_quat(yaw)))
+    body = ET.SubElement(wb, "body", name="pcb", mocap="true", pos=f(pos), quat=f(yaw_quat(yaw)))
     W, Hh = board["size"][0] / 1000, board["size"][1] / 1000
     _box(body, "pcb_board", [0, 0, -t / 2], [W / 2, Hh / 2, t / 2], rgba="0.1 0.4 0.2 1")
     # 4 standoffs under the board
@@ -425,9 +493,35 @@ def _frame_x(v: np.ndarray, prev: np.ndarray | None) -> np.ndarray:
     return np.stack([x, y, z], axis=1)
 
 
-def _add_cable(wb, eq, name, a, out_dir, b, length, radius, n_seg, rgba, end_site_target):
-    pts = _resample(_cable_path(a, out_dir, b, length, radius), n_seg)
+PLUG_LEN = 0.026      # rigid banana plug + strain relief: the lead leaves the jack along its axis for this long
+ROUTE_SEG = 0.05      # capsule length on the routed (table) part of a full lead
+
+
+def _lead_points(a, out_dir, route, b, slack, radius, n_slack):
+    """Nodes of one continuous lead: jack -> plug end -> route waypoints -> sagging slack -> gripper anchor.
+    Route waypoints are exact nodes (so clips can pin them); returns (points, node index of each waypoint)."""
+    pts = [a, a + out_dir * PLUG_LEN]
+    way_idx = []
+    for w in (np.asarray(r, float) for r in route or []):
+        p0 = pts[-1]
+        n = max(1, int(math.ceil(np.linalg.norm(w - p0) / ROUTE_SEG)))
+        pts += [p0 + (w - p0) * (k / n) for k in range(1, n + 1)]
+        way_idx.append(len(pts) - 1)
+    p0 = pts[-1]
+    d = b - p0
+    if route:
+        d = d.copy()
+        d[2] = 0
+    sag = _resample(_cable_path(p0, d / (np.linalg.norm(d) + 1e-9), b, slack, radius), n_slack)
+    pts += list(sag[1:])
+    return np.array(pts), way_idx
+
+
+def _add_cable(wb, eq, name, pts, radius, rgba, end_site_target, clips=()):
+    """Capsule chain along pts. Body 0 (the plug) is welded to the world; the rest hang on ball joints.
+    clips: node indices pinned to the table (adhesive cable clips) with a connect equality each."""
     seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    n_seg = len(seg)
     parent = wb
     prevR = None
     bodies = []
@@ -441,8 +535,14 @@ def _add_cable(wb, eq, name, a, out_dir, b, length, radius, n_seg, rgba, end_sit
             quat = mat2quat(prevR.T @ R)
         bname = f"{name}_{i}"
         body = ET.SubElement(parent, "body", name=bname, pos=f(pos), quat=f(quat))
-        ET.SubElement(body, "joint", name=f"{bname}_j", type="ball", damping="0.0008", armature="2e-6",
-                      stiffness="0.00002")
+        if i > 0:
+            ET.SubElement(body, "joint", name=f"{bname}_j", type="ball", damping="0.0008", armature="2e-6",
+                          stiffness="0.00002")
+        if i in clips:
+            ET.SubElement(body, "site", name=f"{bname}_clip", pos="0 0 0", size="0.001", group="5")
+            ET.SubElement(wb, "site", name=f"{bname}_clip_w", pos=f(pts[i]), size="0.001", group="5")
+            ET.SubElement(eq, "connect", name=f"{bname}_clip", site1=f"{bname}_clip", site2=f"{bname}_clip_w",
+                          solref="0.01 1")
         L = float(seg[i])
         ET.SubElement(body, "geom", name=f"{bname}_g", type="capsule", size=f(radius), fromto=f([0, 0, 0, L * 0.98, 0, 0]),
                       rgba=rgba, density="1600", friction="0.8 0.01 0.0001", group="2", **CABLE)
@@ -545,27 +645,49 @@ def build_scene(cfg: dict | None = None, board_id: str | None = None, _anchors: 
         if cab.get("static"):
             if "adapter" in cab["from"]:
                 a = a + out * 0.024   # stacked on the back of the probe lead's banana plug
-            jack = meta["instruments"][to["instrument"]]["jacks_resolved"][to["jack"]]["world"]
-            pts = _cable_path(a, out, np.array(jack), cab["length"], cab["radius"])
-            meta["cables"].append({**cab, "static": True, "points": _resample(pts, 40).round(5).tolist(),
+            jack, jack_out = _cable_start(to, meta)
+            route = cab.get("route")
+            points = ([a.tolist(), (a + out * 0.024).tolist(), *route,
+                       (jack + jack_out * 0.024).tolist(), jack.tolist()] if route else
+                      _resample(_cable_path(a, out, jack, cab["length"], cab["radius"]), 40).round(5).tolist())
+            meta["cables"].append({**cab, "static": True, "points": points,
                                    "anchor": a.tolist(), "bodies": [], "end_site": None})
             continue
         target_site = f"{to['arm']}/cable_anchor"
         if _anchors is None or target_site not in _anchors:
             continue  # first pass: anchors unknown yet
         b = np.array(_anchors[target_site])
-        bodies = _add_cable(wb, eq, cab["name"], a, out, b, cab["length"], cab["radius"], cab["segments"], rgba,
-                            target_site)
-        meta["cables"].append({**cab, "bodies": bodies, "anchor": a.tolist(), "end_site": target_site})
+        # One continuous simulated lead from the instrument jack to the gripper: the plug is rigid, the routed part
+        # lies on the table (clipped at `clips`, default the last waypoint = strain-relief clip), the rest is slack.
+        route = cab.get("route") or []
+        pts, way_idx = _lead_points(a, out, route, b, cab["length"], cab["radius"], cab["segments"])
+        ground = _anchors.get("__ground__")
+        if ground:   # drape onto whatever is underneath (base boards, fixture plates) instead of starting inside it
+            for i in range(2, len(pts) - 1):
+                g = ground(pts[i]) + cab["radius"] + 0.0005
+                pts[i, 2] = g if i in way_idx else max(pts[i, 2], g)   # waypoints (clips) sit on the surface
+        clip_wp = cab.get("clips", [-1] if route else [])
+        clip_nodes = sorted({way_idx[k] for k in clip_wp})
+        bodies = _add_cable(wb, eq, cab["name"], pts, cab["radius"], rgba, target_site, clips=clip_nodes)
+        meta["cables"].append({**cab, "bodies": bodies, "anchor": a.tolist(), "end_site": target_site,
+                               "clip_points": [pts[i].round(5).tolist() for i in clip_nodes],
+                               "clip_yaw": [round(math.atan2(*(pts[i + 1] - pts[i - 1])[1::-1]), 4) for i in clip_nodes],
+                               "total_length": round(float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()), 3)})
 
     # self-collision excludes: neighbours two levels apart overlap at the elbow/wrist hulls
     for arm in cfg["arms"]:
         p = f"{arm['name']}/"
         chain = ["Joint_01_1", "Joint_02_1", "Joint_03_v1_1", "Joint_04_v1_1", "Joint_05_v1_1", "Joint_06_v1_1",
                  GRIPPER_BODY, "Gripper_Jaw_01_v1_1", "Gripper_Jaw_02_v1_1"]
+        holder = cfg["gripper"].get("style") == "holder"
+        if holder:
+            chain = chain[:7]
         for i in range(len(chain) - 2):
             ET.SubElement(contact, "exclude", body1=f"{p}{chain[i]}", body2=f"{p}{chain[i + 2]}")
         ET.SubElement(contact, "exclude", body1=f"{p}{chain[6]}", body2=f"{p}{chain[4]}")
+        if holder:
+            ET.SubElement(contact, "exclude", body1=f"{p}probe", body2=f"{p}Joint_06_v1_1")
+            continue
         ET.SubElement(contact, "exclude", body1=f"{p}Gripper_Jaw_01_v1_1", body2=f"{p}Gripper_Jaw_02_v1_1")
         ET.SubElement(contact, "exclude", body1=f"{p}Gripper_Jaw_01_v1_1", body2=f"{p}Joint_06_v1_1")
         ET.SubElement(contact, "exclude", body1=f"{p}Gripper_Jaw_02_v1_1", body2=f"{p}Joint_06_v1_1")
@@ -603,6 +725,22 @@ def compile_scene(cfg: dict | None = None, board_id: str | None = None) -> tuple
     anchors = {}
     for i in range(m1.nsite):
         anchors[m1.site(i).name] = d1.site_xpos[i].copy()
+    env = np.array([m1.geom_contype[g] == 1 for g in range(m1.ngeom)])
+
+    def ground(p, _gid=np.zeros(1, np.int32)) -> float:
+        """Height of the top ENV surface below p (rays skip arm/cable geoms)."""
+        start = np.array([p[0], p[1], p[2] + 0.04])
+        for _ in range(6):
+            dist = mujoco.mj_ray(m1, d1, start, np.array([0, 0, -1.0]), None, 1, -1, _gid)
+            if dist < 0:
+                return 0.0
+            hit = start[2] - dist
+            if env[_gid[0]]:
+                return hit
+            start[2] = hit - 1e-4
+        return 0.0
+
+    anchors["__ground__"] = ground
     sb = build_scene(cfg, board_id, _anchors=anchors)
     model = mujoco.MjModel.from_xml_string(sb.xml)
     sb.meta.update(frontend_meta(model, sb))

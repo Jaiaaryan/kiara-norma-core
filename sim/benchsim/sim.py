@@ -56,6 +56,8 @@ class Simulator:
         self.lock = threading.RLock()
         self.plan_lock = threading.Lock()
         self.mode = "sim"
+        self.presentation_viewers = 0
+        self.camera_source = "twin"   # overview camera: "twin" (rendered) | "real" (top cam drives the twin, topcam.py)
         self.override = 0.6
         self.estop = False
         self.dmm = electrical.Dmm(self._dmm_style())
@@ -170,7 +172,106 @@ class Simulator:
             cx, cy, w, h, yaw = rect["cx"], rect["cy"], rect["w"], rect["h"], rect.get("yaw_deg", 0.0)
         with self.plan_lock:
             self.planning.set_keepout(np.array([cx, cy, top + kh / 2]), np.array([w / 2 + 0.002, h / 2 + 0.002, kh / 2]), yaw)
+            pcb = self.meta["pcb_body"]
+            mid = self.planning.model.body_mocapid[pcb]
+            self.planning.data.mocap_pos[mid] = bm["pose"]["pos"]
+            h = math.radians(bm["pose"]["yaw_deg"]) / 2
+            self.planning.data.mocap_quat[mid] = [math.cos(h), 0, 0, math.sin(h)]
         self.keepout = {"center": [cx, cy, top + kh / 2], "size": [w + 0.004, h + 0.004, kh], "yaw_deg": yaw}
+
+    def nudge_board(self, direction: int) -> bool:
+        """Slide the whole stack along fixture Y while the probes are clear."""
+        with self.lock:
+            if self.mode != "sim":
+                raise RuntimeError("Board nudging is only available in simulation")
+            if self.camera_source == "real":
+                raise RuntimeError("The real top camera places the board - switch the camera to Twin to nudge it")
+            if any(c.traj is not None or self.data.eq_active[self.bite_eq[a]] or self.probe_switch(a)
+                   for a, c in self.ctrl.items()):
+                raise RuntimeError("Lift and park the probes before moving the board")
+            fx = self.meta["fixture"]
+            board = self.meta["board"]
+            x, y, z = board["pose"]["pos"]
+            angle = math.radians(fx["yaw_deg"])
+            axis = np.array([-math.sin(angle), math.cos(angle)])
+            old_y = np.dot(np.array([x, y]) - fx["pos"][:2], axis)
+            cfg = self.cfg["board"]
+            limit = cfg.get("nudge_limit", 0.012)
+            center = cfg["offset"][1]
+            new_y = np.clip(old_y + direction * cfg.get("nudge_step", 0.003), center - limit, center + limit)
+            delta = new_y - old_y
+            if abs(delta) < 1e-8:
+                return False
+            xy = np.array([x, y]) + axis * delta
+            pos = [*xy.tolist(), z]
+            self.data.mocap_pos[self.model.body_mocapid[self.meta["pcb_body"]]] = pos
+            mujoco.mj_forward(self.model, self.data)
+            board["pose"] = {**board["pose"], "pos": pos}
+            board["nudged"] = True
+            self.set_keepout_from_board()
+            self.scene_version += 1
+            self.log("scene", f"board position moved {delta * 1000:+.0f} mm")
+            return True
+
+    def place_board(self, cx_mm: float, cy_mm: float) -> bool:
+        """Manual Alt+click: put the board centre at (cx, cy) in the fixture frame, keeping its yaw (sim only)."""
+        with self.lock:
+            if self.mode != "sim":
+                raise RuntimeError("Moving the board is only available in simulation")
+            if self.camera_source == "real":
+                raise RuntimeError("The real top camera places the board - switch the camera to Twin to move it")
+            if any(c.traj is not None or self.data.eq_active[self.bite_eq[a]] or self.probe_switch(a)
+                   for a, c in self.ctrl.items()):
+                raise RuntimeError("Lift and park the probes before moving the board")
+            fx = self.meta["fixture"]
+            # keep the board on the plate: centre within the fixture minus half the board footprint (+5 mm margin)
+            bw, bh = (self.meta["board"]["size"][0] / 2000, self.meta["board"]["size"][1] / 2000)
+            mx, my = max(0.0, fx["size"][0] / 2 - bw + 0.005), max(0.0, fx["size"][1] / 2 - bh + 0.005)
+            cx = float(np.clip(cx_mm / 1000, -mx, mx)) * 1000
+            cy = float(np.clip(cy_mm / 1000, -my, my)) * 1000
+            yaw = self.meta["board"]["pose"]["yaw_deg"] - fx["yaw_deg"]
+            moved = self.set_board_pose_fixture(cx, cy, yaw, 0.05, 0.05)  # RLock: re-entrant
+            if moved:
+                self.meta["board"].pop("tracked", None)
+                self.meta["board"]["nudged"] = True
+                self.scene_version += 1
+                self.log("scene", f"board placed at ({cx:.0f}, {cy:.0f}) mm fixture")
+            return moved
+
+    def reset_board_pose(self) -> bool:
+        """Back to the configured placement (bench yaml board.offset / yaw), e.g. when leaving camera-driven mode."""
+        b = self.cfg["board"]
+        ok = self.set_board_pose_fixture(b["offset"][0] * 1000, b["offset"][1] * 1000, b.get("yaw_deg", 0), 0, 0)
+        self.meta["board"].pop("tracked", None)
+        return ok
+
+    def set_board_pose_fixture(self, cx_mm: float, cy_mm: float, yaw_deg: float, deadband_mm: float = 0.25,
+                               deadband_deg: float = 0.3) -> bool:
+        """Live board pose from the top camera (fixture frame: centre mm, yaw deg) -> PCB mocap body. Works in sim
+        and real mode; holds still while a probe touches the board (teleporting under a pinned needle explodes)."""
+        with self.lock:
+            fx = self.meta["fixture"]
+            board = self.meta["board"]
+            a = math.radians(fx["yaw_deg"])
+            x, y = cx_mm / 1000, cy_mm / 1000
+            pos = [fx["pos"][0] + x * math.cos(a) - y * math.sin(a), fx["pos"][1] + x * math.sin(a) + y * math.cos(a),
+                   board["pose"]["pos"][2]]
+            yaw = fx["yaw_deg"] + yaw_deg
+            old = board["pose"]
+            dyaw = (yaw - old["yaw_deg"] + 180) % 360 - 180
+            if math.hypot(pos[0] - old["pos"][0], pos[1] - old["pos"][1]) * 1000 < deadband_mm and abs(dyaw) < deadband_deg:
+                return False
+            if any(self.data.eq_active[self.bite_eq[a_]] or self.probe_switch(a_) for a_ in self.ctrl):
+                return False
+            mid = self.model.body_mocapid[self.meta["pcb_body"]]
+            h = math.radians(yaw) / 2
+            self.data.mocap_pos[mid] = pos
+            self.data.mocap_quat[mid] = [math.cos(h), 0, 0, math.sin(h)]
+            mujoco.mj_forward(self.model, self.data)
+            board["pose"] = {"pos": pos, "yaw_deg": yaw}
+            board["tracked"] = True
+            self.set_keepout_from_board()
+            return True
 
     def log(self, kind: str, msg: str, **kw):
         e = {"t": time.time(), "kind": kind, "msg": msg, **kw}
@@ -194,7 +295,8 @@ class Simulator:
         acc = 0.0
         while self.running:
             now = time.perf_counter()
-            acc += now - last
+            speed = self.cfg["sim"].get("presentation_speed", 1) if self.presentation_viewers and self.mode == "sim" else 1
+            acc += (now - last) * speed
             last = now
             n = min(int(acc / dt), 40)
             if n > 0:
@@ -315,15 +417,27 @@ class Simulator:
     def set_mode(self, mode: str):
         if mode not in ("sim", "real"):
             raise ValueError(mode)
-        if mode == "real":
-            from .hardware import HardwareBridge
-            if self.hw is None:
+        with self.lock:
+            if mode == self.mode:
+                return
+            if mode == "real":
+                if self.estop or any(c.traj is not None for c in self.ctrl.values()):
+                    raise RuntimeError("release the E-stop and wait for motion to stop before connecting the real bench")
+                from .hardware import HardwareBridge
                 self.hw = HardwareBridge(self.cfg)
-            self.hw.connect()
-        elif self.hw is not None:
-            self.hw.disconnect()
-        self.mode = mode
-        self.log("mode", f"mode -> {mode}")
+                positions = self.hw.connect()
+                for arm, q in positions.items():
+                    c = self.ctrl[arm]
+                    c.hold = np.asarray(q)
+                    self.data.qpos[c.qadr] = q
+                    self.data.qvel[c.dadr] = 0
+                    self.data.ctrl[c.act] = q
+                mujoco.mj_forward(self.model, self.data)
+            elif self.hw is not None:
+                self.mode = "sim"
+                self.hw.disconnect()
+            self.mode = mode
+            self.log("mode", f"mode -> {mode}")
 
     def _hw_sync(self):
         now = time.perf_counter()
@@ -397,6 +511,10 @@ class Simulator:
             return self.dut.signal(net, self.data.time)
         return net
 
+    def dmm_state(self) -> dict:
+        signal, _ = self.measured_signal()
+        return {**self.dmm.reading(signal, self.data.time), "probe_arm": self.role_arm.get("signal")}
+
     def instrument_state(self) -> dict:
         rel, contacts = self.measured_signal()
         t = self.data.time
@@ -446,7 +564,7 @@ class Simulator:
                 "arms": arms, "instruments": instruments, "collisions": self.collisions(),
                 "bench": self.cfg["bench"]["id"], "dut": self.dut.state(self.data.time),
                 "board": {"id": self.board["id"], "pose": self.meta["board"]["pose"]}, "keepout": self.keepout,
-                "scene_version": self.scene_version, "events": self.events[-12:],
+                "scene_version": self.scene_version, "events": self.events[-12:], "camera_source": self.camera_source,
                 "hardware": self.hw.status() if self.hw else None,
             }
 

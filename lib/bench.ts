@@ -11,6 +11,24 @@ export function currentBench(): string {
   return useBench.getState().scene?.bench?.id ?? DEFAULT_BENCH;
 }
 
+export async function setBenchMode(mode: "sim" | "real") {
+  const bench = useBench.getState();
+  if (mode === bench.state?.mode || bench.running || bench.planning || bench.benchSwitching) return;
+  if (mode === "real" && !window.confirm("Switch to REAL robot?\nThe physical arms will follow every command. Keep a hand on the E-stop.")) return;
+  useBench.setState({ benchSwitching: true });
+  try {
+    const result = await simPost<{ hardware?: { error?: string | null } }>("/api/mode", { mode });
+    for (let i = 0; i < 30 && useBench.getState().state?.mode !== mode; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (result.hardware?.error) bench.addLog("warn", `hardware: ${result.hardware.error}`);
+  } catch (error) {
+    bench.addLog("error", error instanceof Error ? error.message : String(error));
+  } finally {
+    useBench.setState({ benchSwitching: false });
+  }
+}
+
 /** Bench profiles of the server (also kept in the store for the switcher). Older servers: empty list. */
 export async function listBenches(): Promise<{ current: string; benches: BenchInfo[] }> {
   let res: { current: string; benches: BenchInfo[] };

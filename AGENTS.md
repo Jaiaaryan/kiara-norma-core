@@ -22,6 +22,7 @@ Next.js 16 (repo root, :3000)                     Python sim/robot server (sim/,
 └─ lib/cameras     sim cams (offscreen render)    ├─ benchsim/trajectory.py ruckig time parameterisation
                    or USB webcams (getUserMedia)  ├─ benchsim/skills.py   atomic skills (probe = guarded descent)
                                                   ├─ benchsim/vision.py   ArUco/PnP, rectify, grid crops, snap
+                                                  ├─ benchsim/topcam.py   real top cam (IP webcam): desk calibration + live board tracking
                                                   ├─ benchsim/electrical.py  red-vs-black signal → DMM / scope (settings, clipping, hum)
                                                   ├─ benchsim/hardware.py Feetech ST3215 bridge (real mode)
                                                   ├─ benchsim/instruments.py SCPI (optional)
@@ -30,6 +31,8 @@ Next.js 16 (repo root, :3000)                     Python sim/robot server (sim/,
 
 - The WebSocket streams the scene meta (JSON, on change), body poses as binary float32 at 30 Hz (`[version,t,nbody] + xpos + xquat(wxyz)`), and state JSON at 10 Hz.
 - Frames: world = MuJoCo (metres, z up, table top at z=0). The three.js scene sits in a group rotated −90° about X. The **fixture frame** (mm, origin at the plate centre) is what the AI and the skills use.
+- Real top camera (hackathon bench, `cameras.overview.real.url`): `topcam.py` calibrates lens + pose + marker layout from the 25 mm checkerboard and the 80 mm ArUco sheets (`POST /api/topcam/calibrate` -> `sim/config/topcam_<bench>.json`, which overrides the overview camera pose and the marker layout). A thread grabs ~3 Hz, SIFT-matches `sim/config/templates/<board>_top.png` and moves the PCB mocap body (`Simulator.set_board_pose_fixture`). Settings -> Top camera; the Overview tile toggles twin / blend / real.
+- Hackathon rig has no multimeter camera: the EX330 lies in the top cam's view. `GET /api/topcam/dmm.jpg` finds the orange holster and returns a crop (from the phone's MJPEG `/video` stream while in use). The executor sends it to the fast model (luna, `detail: low`) only when no instrument interface gave a value; switching signals record a timeline from the same crops.
 - Simulated cameras are rendered offscreen with the scene's three.js cameras (`components/scene/CameraRigs.tsx`) and go through the same vision pipeline as the real USB cams.
 - Without `OPENAI_API_KEY` the sim still runs end-to-end with a demo plan from the sim netlist (`fallbackPlan` in `lib/executor.ts`). Settings → AI → "sim: plan + pin positions from ground truth" does the same with a key configured (tests the robot without vision).
 - Probe physics: the probe slides in a sprung collet (`probe_slide`, hall switch at 0.6 mm = contact). While the switch is closed the needle point is pinned by an equality constraint (`<arm>/bite`), because MuJoCo soft contacts let a tilted point creep.
@@ -43,6 +46,7 @@ npm install && (cd sim && uv sync)   # local dev, once
 npm run dev                          # web :3000 + sim :8765
 npm run typecheck
 cd sim && PYTHONPATH=. uv run python -c "..."   # headless sim experiments
+# skill clips for the Wiki (public/skills/*.webm, <= 5 s): tools/skill_videos/record.py (twin -> raw), then cut.py (trim + caption)
 ```
 
 ## Git / pushing

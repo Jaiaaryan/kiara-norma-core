@@ -51,7 +51,10 @@ class Skills:
         return (1000 * (dx * math.cos(a) - dy * math.sin(a)), 1000 * (dx * math.sin(a) + dy * math.cos(a)))
 
     async def _run(self, arm: str, traj, guard=None, label=""):
-        self.sim.execute(arm, traj, guard, label)
+        with self.sim.lock:
+            if self.sim.estop:
+                raise SkillError("E-stop is latched")
+            self.sim.execute(arm, traj, guard, label)
         t0 = time.time()
         while not self.sim.ctrl[arm].done.is_set():
             await asyncio.sleep(0.02)
@@ -206,7 +209,7 @@ class Skills:
                 if line is None:
                     errors.append(f"tilt {tilt:.0f}deg: descent {msg}")
                     continue
-            return {"q_approach": r.q, "line": line, "approach": approach, "end": end, "axis": ax,
+            return {"q_approach": r.q, "line": line, "approach": approach, "end": end, "axis": ax, "c_aim": c_aim,
                     "info": {"tilt_deg": round(tilt, 1), "deflection_comp_mm": round(float(np.linalg.norm(c_aim - c)) * 1000, 2),
                              "axial_comp_mm": round(axial * 1000, 2)}}
         raise SkillError("no feasible probe approach: " + "; ".join(errors[-3:]))
@@ -274,7 +277,12 @@ class Skills:
         def plan():
             pr = self._plan_probe(arm, xy, height_mm, lean, self.sim.arm_q(arm), self._others(arm), away_xy=away)
             traj_a, info = self._plan_to_q(arm, pr["q_approach"])
-            traj_d = dense_path_trajectory(pr["line"], float(np.linalg.norm(pr["end"] - pr["approach"])), m["descent_speed"])
+            # two-speed guarded descent: fast through free air, creep over the last `descent_slow_zone` before
+            # the expected contact (the guard is armed the whole way, so an unexpectedly tall part still stops it)
+            L_contact = float(np.linalg.norm(pr["c_aim"] - pr["approach"]))
+            traj_d = dense_path_trajectory(pr["line"], float(np.linalg.norm(pr["end"] - pr["approach"])), m["descent_speed"],
+                                           fast_until=L_contact - m.get("descent_slow_zone", 0.006),
+                                           v_fast=m.get("descent_fast_speed"))
             info.update(pr["info"])
             self._last_axis = pr["axis"]
             return traj_a, traj_d, pr["line"], info, pr["approach"]
@@ -364,14 +372,18 @@ class Skills:
                 ax = R0[:, 2]
                 top = self.sim.meta["board"]["top_z"]
                 need = (top + m["keepout_height"] + m["approach_clearance"]) - p0[2]
+                if distance is None and need <= 0:
+                    return None   # already above the keep-out box: nothing to do
                 dist = distance if distance is not None else max(0.01, need / max(0.3, -ax[2]))
                 goal = p0 - ax * dist
                 path, msg = cartesian_line(ak, q0, goal, ax, self._others(arm), allow="probe")
             if path is None:
                 raise SkillError(msg)
-            return dense_path_trajectory(path, dist, 0.05)
+            return dense_path_trajectory(path, dist, m.get("retract_speed", 0.05), a_cart=0.4, j_cart=4.0)
 
         traj = await asyncio.to_thread(plan)
+        if traj is None:
+            return {"ok": True, "arm": arm, "elapsed_s": 0.0, "note": "already clear"}
         dt = await self._run(arm, traj, label="retract")
         return {"ok": True, "arm": arm, "elapsed_s": round(dt, 2)}
 

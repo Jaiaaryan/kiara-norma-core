@@ -1,163 +1,67 @@
-"use client";
-import { useState } from "react";
-import { SKILLS } from "@/lib/plan";
-import { Title } from "../kit";
+import Link from "next/link";
+import { BenchPage } from "../BenchPage";
+import { SKILLS_TOPIC, SkillsWiki } from "./SkillsWiki";
 
-const PAGES: { id: string; title: string; body: React.ReactNode }[] = [
-  {
-    id: "flow",
-    title: "How a test runs",
-    body: (
-      <ol className="dash-list">
-        <li>You put the PCB on the fixture (4 ArUco markers) and type what to check.</li>
-        <li>
-          <b className="text-yellow">locate_pcb</b>: the 45° overview camera finds the markers → camera pose (solvePnP) → top view rectified to the board plane → board outline → the planner&apos;s keep-out box.
-        </li>
-        <li>
-          The AI planner picks <b>probe points</b> (signals s1… and 2-4 ground points g1…) and <b>measurements</b> (signal point, GND candidates, DC level or waveform, expectations). It does
-          not write robot steps: the bench procedure below is fixed.
-        </li>
-        <li>
-          <b className="text-yellow">locate_point / refine_point</b>: AI reads each point off a mm-grid crop (coarse → zoom), OpenCV snaps to the pad, parallax correction to the feature height; then
-          the follower&apos;s wrist camera re-reads it close up.
-        </li>
-        <li>
-          Per measurement: <b className="text-yellow">setup_instruments</b> (DMM function, scope V/div, s/div, trigger from the expectations) → <b className="text-yellow">place_reference</b> (black probe on
-          a GND point both arms can work around; it stays there for the next measurement if possible) → <b className="text-yellow">probe_signal</b> (red probe, leaning away) →{" "}
-          <b className="text-yellow">verify_contact</b> → <b className="text-yellow">read_instruments</b> (Autoset if clipped/untriggered) → <b className="text-yellow">lift_signal</b>.
-        </li>
-        <li>Automatic pass/fail checks (DC from the DMM, frequency/duty/levels from the scope) → plain-language report.</li>
-      </ol>
-    ),
-  },
-  {
-    id: "measure",
-    title: "Two-point measurement",
-    body: (
-      <ul className="dash-list">
-        <li>Like a person with two probes: red (leader arm) on the signal, black (follower arm) on GND. Every reading is red minus black.</li>
-        <li>
-          The scope ground is mains earth. The black probe must sit on a GND net, otherwise it shorts that net to earth (the sim flags a ground fault and lifts the probe).
-        </li>
-        <li>
-          Contact check, the way a technician does it: both hall switches closed (sprung collet compressed ≥ 0.6 mm, ~0.6 N), then the readings must not float. An open input shows a DMM wandering by
-          tens of mV and 50 Hz mains hum on the scope → reseat (lift 1.5 mm, shift 0.25 mm, guarded descent), up to 3×.
-        </li>
-        <li>Wrists are ~40 mm wide, so the probes lean up to 28° away from each other (beyond ~30° a needle skates on flat copper). GND candidates ≥ 2 pitches from the signal.</li>
-        <li>
-          Instrument setup is automatic (SCPI or sim). Without SCPI in real mode, or with Settings → Instruments → Ask operator, a dialog tells the operator what to set and waits.
-        </li>
-      </ul>
-    ),
-  },
-  {
-    id: "gripper",
-    title: "Probe gripper (3D printed)",
-    body: (
-      <ul className="dash-list">
-        <li>
-          Generator: <span className="text-yellow">sim/tools/make_probe_gripper.py</span> → public/models/elrobot/Probe_*.stl (PETG, 0.2 mm, 4 walls).
-        </li>
-        <li>Probe_Jaw_01/02: stock ElRobot jaw carriage + stiff 12 mm finger with a 90° V-groove. The servo closes both jaws on the Ø16 carrier: self-centring, no slop.</li>
-        <li>Probe_Carrier (red) / Probe_Carrier_Cam (black, with the 1/4&quot; wrist-camera bracket): collar bears on the finger tips (axial form fit), key rib stops rotation.</li>
-        <li>
-          Probe_Slider: split collet clamping a Ø10 needle probe (M3 screw), 4 mm travel on a 0.2 N/mm spring with 0.4 N preload, 3×2 mm magnet + hall switch (operates at 0.6 mm) = contact
-          sensor and overload protection.
-        </li>
-        <li>BOM per arm: needle test probe Ø10 mm handle, compression spring Ø8×20 mm ~0.2 N/mm, 3×2 mm magnet, A3144/DRV5032 hall switch, M3×16 screw + nut.</li>
-      </ul>
-    ),
-  },
-  {
-    id: "wiring",
-    title: "Wiring",
-    body: (
-      <ul className="dash-list">
-        <li>Red and black probe leads → BNC-to-dual-banana adapter on scope CH1 (red = centre, black = shell/earth).</li>
-        <li>Stackable banana patch leads from the adapter posts → DMM V and COM. Both instruments see the same two points, no relays.</li>
-        <li>Scope 1 MΩ and DMM 10 MΩ in parallel load the circuit with ~0.9 MΩ - fine for rails and logic, not for high-impedance nodes.</li>
-      </ul>
-    ),
-  },
-  {
-    id: "skills",
-    title: "Skills + API",
-    body: (
-      <ul className="dash-list">
-        {SKILLS.map((s) => (
-          <li key={s}>
-            <span className="text-yellow">{s}</span>
-          </li>
-        ))}
-        <li className="text-grey">
-          Robot: POST :8765/api/skills/&lt;home|move_joints|move_to|move_relative|probe|retract|reseat|check_pair|probe_pad&gt; with {"{args}"}
-        </li>
-        <li className="text-grey">Instruments: POST :8765/api/instruments/setup, /scope/autoset, /dmm/mode · GET /api/instruments/dmm|scope</li>
-      </ul>
-    ),
-  },
-  {
-    id: "bench",
-    title: "The bench",
-    body: (
-      <ul className="dash-list">
-        <li>2× ElRobot 7-DOF arms (Feetech ST3215, position loop ~40 Nm/rad: the arm sags under probe force, the planner presses further by that amount).</li>
-        <li>GW Instek GDS-1104B oscilloscope (front panel and keys textured from the bench photo), bench DMM, soldering station, silicone mat.</li>
-        <li>Probe leads are MuJoCo capsule chains (ball joints) - they sag, drag and get pulled by the arms.</li>
-        <li>Fixture plate 200×160 mm with ArUco DICT_4X4_50 ids 0-3 (BL, BR, TR, TL), 28 mm.</li>
-        <li>Coordinates: world = MuJoCo (m, z up, table top z=0). Fixture frame (mm) = centre of the plate, the AI always works in it.</li>
-      </ul>
-    ),
-  },
-  {
-    id: "real",
-    title: "Going real",
-    body: (
-      <ol className="dash-list">
-        <li>
-          Print + glue the markers: <span className="text-yellow">:8765/api/aruco/0.png … 3.png</span>: the BLACK square must be exactly 28 mm (the PNG has a white margin), positions as in bench.yaml.
-        </li>
-        <li>Print and fit the probe grippers (see above), wire the adapter + patch leads.</li>
-        <li>Measure the arm bases, instrument positions, camera poses → sim/config/bench.yaml.</li>
-        <li>
-          Serial ports in bench.yaml, zero ticks in calibration.yaml (docker: uncomment the devices in docker-compose.yml).
-        </li>
-        <li>Settings → Cameras: assign the USB webcams, enter their vertical FOV.</li>
-        <li>Bottom bar → Real, override 10-20 %, hand on the E-stop (Esc).</li>
-        <li>Optional: SCPI addresses for scope / DMM (LAN) in bench.yaml - otherwise the operator gets setup dialogs.</li>
-      </ol>
-    ),
-  },
-  {
-    id: "trouble",
-    title: "Troubleshooting",
-    body: (
-      <ul className="dash-list">
-        <li>&quot;need ≥ 2 fixture markers&quot;: the arms block the overview camera → home both arms.</li>
-        <li>&quot;no GND point lets both probes reach…&quot;: add GND candidates farther from the signal (or on the other side of the board).</li>
-        <li>&quot;no reliable contact&quot;: located point off → check the zoom crop in the log, enable gripper refine.</li>
-        <li>Ground fault: the black probe touched a non-GND net → the plan&apos;s GND point is wrong.</li>
-        <li>AI errors 503: OPENAI_API_KEY missing in .env (sim still runs with a demo plan from the board netlist).</li>
-        <li>Slow rendering: Settings → Display → medium / low.</li>
-      </ul>
-    ),
-  },
-];
+const TOPICS = [
+  ["workflows", "Bench workflows"],
+  ["wiring", "Automation HAT wiring"],
+  ["physical-rig", "Connect the physical rig"],
+  ["evidence", "Read the evidence"],
+  SKILLS_TOPIC,
+  ["presentation", "Present and run the demo"],
+] as const;
 
 export function WikiPanel() {
-  const [open, setOpen] = useState("flow");
   return (
-    <div>
-      <Title sub="Hackathon build - see AGENTS.md / README.md in the repo for the dev notes.">Wiki</Title>
-      {PAGES.map((p) => (
-        <div key={p.id} className="mb-2" style={{ borderTop: "1px dashed var(--line-dash)" }}>
-          <button className="w-full text-left py-2.5 flex items-center justify-between hover:text-yellow" onClick={() => setOpen(open === p.id ? "" : p.id)}>
-            <span className="uppercase tracking-[0.08em]">{p.title}</span>
-            <span className="text-yellow">{open === p.id ? "−" : "+"}</span>
-          </button>
-          {open === p.id && <div className="pb-4 text-[12px] leading-[1.6] fade-in">{p.body}</div>}
-        </div>
-      ))}
-    </div>
+    <BenchPage title="Wiki" description="Operate the PCB Bench Twin, connect the physical rig and interpret the measurements." sections={TOPICS}>
+      <section id="workflows" className="bench-page-section">
+        <h2>Bench workflows</h2>
+        <h3>Vibe</h3>
+        <p>Describe how often Relay 1 should toggle, then select <strong>Generate program</strong>. The supported interval is 0.75–3 seconds between transitions. A full on/off cycle takes twice that interval.</p>
+        <p>Review the Python source and acceptance criteria. <strong>Run &amp; test in twin</strong> loads the program into the simulator. In Real robot mode, <strong>Upload to Pi, run &amp; test</strong> uploads the file and restarts the configured service over SSH. When the button says <strong>Deploy to Pi &amp; test</strong>, follow the operator dialog to copy and run the file.</p>
+        <h3>Quick Test</h3>
+        <p>Choose a signal terminal, a measurement and at least one acceptance limit. The bench chooses a ground point and runs the measurement against the currently running program. Use <strong>Plan from a prompt or board specification</strong> to build a multi-step plan and review its expectations before running it.</p>
+        <h3>Manual</h3>
+        <p>Select an arm to jog its joints or tool. Click a point on the board in the twin to set a probe target. The panel also provides direct instrument controls and camera snapshots.</p>
+      </section>
+
+      <section id="wiring" className="bench-page-section">
+        <h2>Automation HAT wiring</h2>
+        <ol className="list-decimal pl-5 space-y-2">
+          <li>With power off, connect HAT 5 V to relay 1 NO and HAT GND to relay 1 NC. Use the labels printed on the board.</li>
+          <li>Put the red meter lead in V and the black lead in COM. The red probe touches relay 1 COM. The black probe touches a separate HAT GND screw.</li>
+          <li>Set the Extech EX330 to DC voltage and select its fixed 40 V range. Frame the LCD squarely and keep the decimal point and unit in view.</li>
+        </ol>
+        <p>The low-voltage test should alternate between approximately 0 and 5 V. Use only the Pi’s 5 V supply for this fixture.</p>
+        <a href="https://learn.pimoroni.com/article/getting-started-with-automation-hat-and-phat#relays" target="_blank" rel="noreferrer">Pimoroni Automation HAT relay guide ↗</a>
+      </section>
+
+      <section id="physical-rig" className="bench-page-section">
+        <h2>Connect the physical rig</h2>
+        <ol className="list-decimal pl-5 space-y-2">
+          <li>In Simulation, select the <strong>Hackathon</strong> bench. Match its arm bases, board height and marker positions to the physical fixture in <code>sim/config/hackathon.yaml</code>.</li>
+          <li>Print the <a href="/venue/fixture-markers-80mm.pdf" target="_blank" rel="noreferrer">80 mm marker sheets from the NormaCore bench</a> at actual size. Verify the printed scale and record marker centers in the fixture frame.</li>
+          <li>Set the servo ports and joint calibration. Dry-run with clearance before probing. The stock grippers hold the probes near the lower part of the handles.</li>
+          <li>In <Link href="/settings#cameras">Settings → Cameras</Link>, assign the overview and meter USB feeds. Assign the wrist feed if fitted or disable gripper refinement. Use the overview at 1920 × 1080 when supported and verify its FOV.</li>
+          <li>Install Pimoroni’s Python library on the Pi. To deploy over SSH, configure the key-based connection, file path and service restart command in the active bench profile.</li>
+          <li>Switch to <strong>Real robot</strong> after calibration. Start at low speed with the E-stop and physical power cutoff in reach.</li>
+        </ol>
+      </section>
+
+      <section id="evidence" className="bench-page-section">
+        <h2>Read the evidence</h2>
+        <p>The bench records a timestamped voltage trace and checks the interval between edges, duty cycle and voltage levels. Vibe keeps the source used for the run, so you can match the reading to the deployed version.</p>
+        <p>The board’s default Relay 1 spec is a 0.85–1.15 s interval, 40–60% duty cycle, −0.3–0.3 V low and 4.5–5.5 V high. Vibe uses the requested interval with ±15% tolerance and the same duty cycle and voltage limits.</p>
+        <p>The EX330 has no remote interface. Physical runs time visible LCD changes with timestamped images. Lost contact, an unreadable display or unexpected voltage levels call for checking the setup first.</p>
+      </section>
+
+      <SkillsWiki />
+
+      <section id="presentation" className="bench-page-section">
+        <h2>Present and run the demo</h2>
+        <p>From the simulator, select <strong>Present</strong> and use ← and → to move between slides. The last slide runs a relay test and timing repair in the lab twin using the simulated meter.</p>
+        <p>After the simulation passes, the presentation opens Vibe at the first-floor hackathon rig. Select <strong>Real robot</strong> and confirm, then expand <strong>Relay repair demo</strong> to test and repair the physical bench program.</p>
+      </section>
+    </BenchPage>
   );
 }

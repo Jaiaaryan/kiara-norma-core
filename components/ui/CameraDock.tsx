@@ -1,7 +1,7 @@
 "use client";
 // Live camera tiles (sim: rendered twin cameras, real: USB webcams). Click a tile to enlarge.
 import { useEffect, useRef, useState } from "react";
-import { CAMERA_ROLES, previewCanvases, startUsb, usbVideo } from "@/lib/cameras";
+import { CAMERA_ROLES, ipCamFrameUrl, previewCanvases, startUsb, usbVideo } from "@/lib/cameras";
 import { useBench, useSettings } from "@/lib/store";
 import type { CameraRole } from "@/lib/types";
 
@@ -13,6 +13,37 @@ function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick:
   const device = useSettings((s) => s.cameras[role].deviceId);
   const label = useBench((s) => s.scene?.cameras[role]?.label) ?? LABEL[role];
   const [err, setErr] = useState<string | null>(null);
+  const ip = useBench((s) => !!s.scene?.cameras[role]?.real?.url);
+  // network camera (top cam): real frame over the twin render. sim: twin -> 50 % blend -> real, real: always real
+  const [mix, setMix] = useState(0);
+  const source = useBench((s) => s.state?.camera_source ?? "twin");
+  const realAlpha = ip ? (mode === "real" || source === "real" ? 1 : mix) : 0;
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    if (!realAlpha) return;
+    let alive = true;
+    let timer = 0;
+    const load = () => {
+      const im = new Image();
+      im.onload = () => {
+        if (!alive) return;
+        setSrc(im.src);
+        setErr(null);
+        timer = window.setTimeout(load, 300);
+      };
+      im.onerror = () => {
+        if (!alive) return;
+        setErr("top camera offline");
+        timer = window.setTimeout(load, 2000);
+      };
+      im.src = ipCamFrameUrl();
+    };
+    load();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [realAlpha]);
   const w = big ? 640 : 256,
     h = big ? 360 : 144;
 
@@ -25,6 +56,7 @@ function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick:
         if (previewCanvases.get(role) === cv) previewCanvases.delete(role);
       };
     }
+    if (ip) return; // real network camera: shown by the <img> overlay
     // real: draw the USB stream
     let raf = 0;
     let alive = true;
@@ -48,7 +80,7 @@ function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick:
       alive = false;
       cancelAnimationFrame(raf);
     };
-  }, [role, mode, device, big]);
+  }, [role, mode, device, big, ip]);
 
   return (
     <button onClick={onClick} className="relative block text-left min-w-0" style={big ? { width: 640, flex: "0 0 auto" } : { flex: "1 1 0", maxWidth: 256 }} title={big ? "Click to shrink" : "Click to enlarge"}>
@@ -56,6 +88,24 @@ function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick:
       <span className="absolute left-0 top-0 t-span text-[10px] uppercase tracking-[0.08em]">
         <span className="text-yellow">●</span> {label}
       </span>
+      {realAlpha > 0 && src && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={src} alt="" className="absolute inset-0 w-full pointer-events-none" style={{ aspectRatio: "16/9", opacity: realAlpha }} />
+      )}
+      {ip && mode === "sim" && source === "twin" && (
+        <span
+          role="button"
+          tabIndex={0}
+          className="absolute right-0 top-0 t-span text-[10px] uppercase tracking-[0.08em] hover:text-yellow"
+          title="Twin render / 50 % blend with the real top camera / real camera"
+          onClick={(e) => {
+            e.stopPropagation();
+            setMix((m) => (m === 0 ? 0.5 : m === 0.5 ? 1 : 0));
+          }}
+        >
+          {mix === 0 ? "twin" : mix === 1 ? "real" : "blend"}
+        </span>
+      )}
       {err && <span className="absolute left-2 bottom-2 text-[10px] text-red t-span">{err}</span>}
     </button>
   );

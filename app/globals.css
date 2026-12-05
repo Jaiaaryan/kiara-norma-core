@@ -8,7 +8,7 @@
   --black: #0e0e0e;
   --ink: #161616;
   --white: #f6f5ee;
-  --grey: #8f8e86;
+  --grey: #aaa99f;
   --yellow: #fff066;
   --yellow-deep: #d9c92f;
   --violet: #3a1d45;
@@ -58,7 +58,7 @@ body {
   color: var(--white);
   font-family: var(--font-ui);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
   cursor: crosshair;
   -webkit-font-smoothing: antialiased;
 }
@@ -174,8 +174,8 @@ input[type="checkbox"] {
 .t-group {
   color: var(--grey);
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-size: 10px;
+  letter-spacing: 0.055em;
+  font-size: 11px;
 }
 .t-span {
   background: var(--black);
@@ -545,4 +545,136 @@ input[type="range"].slider::-moz-range-thumb {
 }
 .dot-blink {
   animation: blink 1s steps(2, end) infinite;
+}
+
+.rail-link {
+  margin-inline: 8px;
+  padding: 6px 8px;
+  color: var(--white);
+  text-align: left;
+  text-decoration: none;
+  border-radius: 2px;
+}
+.rail-link small {
+  display: block;
+  color: var(--grey);
+  font-size: 10px;
+}
+.rail-link:hover:enabled, a.rail-link:hover {
+  background: #f6f5ee14;
+}
+.rail-link[aria-current] {
+  background: var(--yellow) !important;
+  color: var(--black);
+}
+.rail-link[aria-current] small {
+  color: #393413;
+}
+.rail-link:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.bench-page {
+  position: absolute;
+  inset: 14px 14px 76px 216px;
+  z-index: 10;
+  background: var(--ink);
+  border: 1px solid var(--line);
+  overflow: auto;
+  padding: 28px clamp(24px, 3vw, 52px);
+}
+.bench-page-header {
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.bench-page-header h1 {
+  margin: 0;
+  font-size: 38px;
+  color: var(--yellow);
+}
+.bench-page-header p {
+  margin: 8px 0 0;
+  color: var(--grey);
+}
+.bench-page-layout {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 900px);
+  gap: clamp(24px, 4vw, 60px);
+  padding-top: 24px;
+}
+.bench-page-index {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  border-left: 1px solid var(--line);
+  padding-left: 12px;
+}
+.bench-page-index .t-group {
+  padding-inline: 8px;
+}
+.bench-page-index a {
+  display: block;
+  padding: 6px 8px;
+  color: var(--grey);
+}
+.bench-page-index a:hover, .bench-page-index a:focus-visible {
+  background: #fff06614;
+  color: var(--yellow);
+}
+.bench-page-section {
+  scroll-margin-top: 20px;
+  padding: 0 0 20px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--line);
+}
+.bench-page-section:last-child {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+.bench-page-section > section {
+  margin-bottom: 0;
+}
+.bench-page-section h2, .bench-page-section > section > div:first-child .t-label {
+  font-family: var(--font-title);
+  color: var(--yellow);
+  font-size: 23px;
+  margin: 0 0 8px;
+  line-height: 1.15;
+}
+.bench-page-section h3 {
+  margin: 16px 0 4px;
+  font-size: 14px;
+}
+.bench-page-section p, .bench-page-section ol {
+  max-width: 76ch;
+}
+.bench-page-section p {
+  margin-bottom: 8px;
+}
+.bench-page-section a {
+  color: var(--yellow);
+  text-decoration: underline;
+}
+.camera-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 12px;
+}
+.wiki-topic {
+  border-top: 1px solid var(--line-dash);
+}
+.wiki-topic > summary {
+  cursor: pointer;
+  padding: 10px 0;
+  color: var(--white);
+  font-size: 13px;
+}
+.wiki-topic > summary:hover, .wiki-topic[open] > summary {
+  color: var(--yellow);
+}
+.wiki-topic > div {
+  padding: 0 0 12px 12px;
+}
+.wiki-topic p {
+  margin: 0 0 10px;
 }

@@ -7,15 +7,19 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 from contextlib import asynccontextmanager
+from typing import Literal
 
+import cv2
 import numpy as np
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from . import instruments, vision
+from .dut import read_pi_source
+from . import instruments, topcam, vision
 from .boards import list_boards
 from .electrical import DMM_MODES
 from .scene import list_benches
@@ -24,15 +28,21 @@ from .skills import SkillError, Skills
 
 sim: Simulator | None = None
 skills: Skills | None = None
+tracker: topcam.TopCamTracker | None = None
+active_skills = 0
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global sim, skills
+    global sim, skills, tracker
     sim = Simulator()
     skills = Skills(sim)
     sim.start()
+    tracker = topcam.TopCamTracker(sim)
+    sim.camera_source = (tracker.cfg() or {}).get("source", "twin") if tracker.cal else "twin"
+    tracker.start()
     yield
+    tracker.stop()
     sim.stop()
 
 
@@ -82,6 +92,9 @@ async def set_bench(req: BenchReq):
         return {"ok": True, "bench": req.id, "scene_version": sim.scene_version}
     try:
         await asyncio.to_thread(sim.load_bench, req.id)
+        tracker.reload()
+        sim.camera_source = "twin"
+        tracker.start()
     except FileNotFoundError as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "bench": req.id, "scene_version": sim.scene_version}
@@ -90,16 +103,28 @@ async def set_bench(req: BenchReq):
 # ------------------------------------------------------------------ device under test (program on the board)
 @app.get("/api/dut")
 def dut():
-    return _jsonable(sim.dut.describe())
+    ssh = _dut_ssh() or {}
+    return _jsonable({**sim.dut.describe(), "ssh_configured": bool(ssh.get("host"))})
 
 
 class DeployReq(BaseModel):
     code: str
     name: str | None = None
+    operator_confirmed: bool = False
 
 
 def _dut_ssh() -> dict | None:
     return (sim.cfg.get("dut") or {}).get("ssh")
+
+
+@app.get("/api/dut/repair-source")
+def repair_source():
+    ssh = _dut_ssh()
+    if sim.mode != "real" or not sim.dut.info:
+        raise HTTPException(409, "A physical board is required.")
+    if not ssh or not ssh.get("host"):
+        return {"code": None}
+    return {"code": read_pi_source(sim.dut.name, ssh)}
 
 
 @app.post("/api/dut/deploy")
@@ -108,21 +133,26 @@ async def dut_deploy(req: DeployReq):
     def run():
         with sim.lock:
             t = sim.data.time
-        return sim.dut.deploy(req.code, req.name, t, sim.mode, _dut_ssh())
+        return sim.dut.deploy(req.code, req.name, t, sim.mode, _dut_ssh(), req.operator_confirmed)
     res = await asyncio.to_thread(run)
     sim.log("dut" if res.get("ok") else "dut_error",
             f"deploy v{res.get('version')} ({res.get('deployed')})" if res.get("ok") else f"deploy rejected: {res.get('error')}")
     return _jsonable(res)
 
 
+class ResetReq(BaseModel):
+    operator_confirmed: bool = False
+
+
 @app.post("/api/dut/reset")
-async def dut_reset():
+async def dut_reset(req: ResetReq = ResetReq()):
     def run():
         with sim.lock:
             t = sim.data.time
-        return sim.dut.reset(t, sim.mode, _dut_ssh())
+        return sim.dut.reset(t, sim.mode, _dut_ssh(), req.operator_confirmed)
     res = await asyncio.to_thread(run)
-    sim.log("dut", "original program restored")
+    if res.get("ok"):
+        sim.log("dut", "original program restored")
     return _jsonable(res)
 
 
@@ -149,11 +179,14 @@ class BoardReq(BaseModel):
 
 @app.post("/api/board")
 async def set_board(req: BoardReq):
+    if sim.mode == "real":
+        raise HTTPException(409, "Switch to Simulation before changing the board geometry")
     for c in sim.ctrl.values():
         if c.traj is not None:
             raise HTTPException(409, "robot is moving")
     off = [req.offset_mm[0] / 1000, req.offset_mm[1] / 1000] if req.offset_mm else None
     await asyncio.to_thread(sim.load, req.id, off, req.yaw_deg)
+    tracker.reload()
     return {"ok": True, "board": sim.board["id"], "scene_version": sim.scene_version}
 
 
@@ -161,6 +194,38 @@ async def set_board(req: BoardReq):
 def board_definition():
     """Ground-truth layout (sim only - the AI must not use this)."""
     return _jsonable(sim.board)
+
+
+class BoardNudgeReq(BaseModel):
+    direction: Literal["push", "pull"]
+
+
+@app.post("/api/board/nudge")
+async def nudge_board(req: BoardNudgeReq):
+    if active_skills:
+        raise HTTPException(409, "Wait for the current robot skill to finish")
+    try:
+        moved = sim.nudge_board(1 if req.direction == "push" else -1)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"moved": moved}
+
+
+class BoardPlaceReq(BaseModel):
+    cx_mm: float
+    cy_mm: float
+
+
+@app.post("/api/board/place")
+async def place_board(req: BoardPlaceReq):
+    """Manual page Alt+click: move the board centre to a fixture-frame point (sim only)."""
+    if active_skills:
+        raise HTTPException(409, "Wait for the current robot skill to finish")
+    try:
+        moved = sim.place_board(req.cx_mm, req.cy_mm)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"moved": moved}
 
 
 class ModeReq(BaseModel):
@@ -171,6 +236,8 @@ class ModeReq(BaseModel):
 def set_mode(req: ModeReq):
     try:
         sim.set_mode(req.mode)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"ok": True, "mode": sim.mode, "hardware": sim.hw.status() if sim.hw else None}
@@ -209,12 +276,14 @@ SKILLS = {"home", "move_joints", "move_to", "move_relative", "probe", "retract",
 
 @app.post("/api/skills/{name}")
 async def run_skill(name: str, req: SkillReq):
+    global active_skills
     if name not in SKILLS:
         raise HTTPException(404, f"unknown skill {name}; available: {sorted(SKILLS)}")
     if sim.estop:
         raise HTTPException(423, "E-stop active")
     fn = getattr(skills, name)
     sim.log("skill", f"{name} {json.dumps(req.args)[:120]}")
+    active_skills += 1
     try:
         res = await fn(**req.args)
     except SkillError as e:
@@ -222,6 +291,8 @@ async def run_skill(name: str, req: SkillReq):
         return {"ok": False, "error": str(e)}
     except TypeError as e:
         raise HTTPException(400, f"bad args for {name}: {e}") from e
+    finally:
+        active_skills -= 1
     return _jsonable(res)
 
 
@@ -337,12 +408,13 @@ async def dmm_record(req: RecordReq):
     loop = asyncio.get_running_loop()
     if sim.mode == "real":
         t0 = loop.time()
-        while (t := loop.time() - t0) < seconds:
+        while (t := loop.time() - t0) < seconds and not sim.estop:
             try:
                 r = await asyncio.to_thread(instruments.read_dmm, scpi, sim.dmm.mode)
             except OSError as e:
                 return {"ok": False, "error": str(e)}
-            samples.append([round(t, 3), r.get("value")])
+            if isinstance(r.get("value"), (int, float)):
+                samples.append([round(t, 3), r["value"]])
             await asyncio.sleep(max(0.0, 1 / hz - (loop.time() - t0 - t)))
         return {"ok": True, "source": "scpi", "mode": sim.dmm.mode, "unit": "Hz" if sim.dmm.mode == "FREQ" else "V", "samples": samples}
     with sim.lock:
@@ -351,14 +423,14 @@ async def dmm_record(req: RecordReq):
     while True:
         with sim.lock:
             t = sim.data.time - t0
-            st = sim.instrument_state()["dmm"]
-        if t >= k / hz:
-            samples.append([round(t, 3), st["value"]])
-            k = int(t * hz) + 1
+            if t >= k / hz:
+                st = sim.dmm_state()
+                samples.append([round(t, 3), st["value"]])
+                k = int(t * hz) + 1
         if t >= seconds or sim.estop:
             break
         await asyncio.sleep(min(0.02, 0.5 / hz))
-    return {"ok": True, "source": "sim", "mode": st["mode"], "unit": st["unit"], "update_hz": sim.dmm.update_hz, "samples": samples}
+    return {"ok": not sim.estop, "source": "sim", "mode": sim.dmm.mode, "update_hz": sim.dmm.update_hz, "samples": samples}
 
 
 @app.get("/api/instruments/{name}")
@@ -377,7 +449,7 @@ async def read_instrument(name: str):
         except OSError as e:
             return {"ok": False, "error": str(e)}
     with sim.lock:
-        st = sim.instrument_state()[name]
+        st = sim.dmm_state() if name == "dmm" else sim.instrument_state()[name]
     return {"ok": True, "source": "sim", **_jsonable(st)}
 
 
@@ -391,12 +463,24 @@ class LocateReq(BaseModel):
 @app.post("/api/vision/locate_pcb")
 async def locate_pcb(req: LocateReq):
     img = vision.decode_image(req.image)
+    version = sim.scene_version
     fx = sim.meta["fixture"]
     plane = (sim.meta["board"]["top_z"] - fx["top_z"]) * 1000
     try:
-        res = await asyncio.to_thread(vision.locate_fixture, img, fx, req.fovy_deg, plane, req.px_per_mm)
+        K = dist = None
+        cal = tracker.cal if tracker else None
+        real_cam = sim.mode == "real" or sim.camera_source == "real"
+        if real_cam and cal and list(img.shape[1::-1]) == cal["image_size"]:   # real top cam: true lens
+            K, dist = np.array(cal["K"]), np.array(cal["dist"])
+        res = await asyncio.to_thread(vision.locate_fixture, img, fx, req.fovy_deg, plane, req.px_per_mm, K, dist)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
+    if sim.scene_version != version:
+        return {"ok": False, "error": "Board changed during localization; capture a fresh frame"}
+    tb = (tracker.status or {}).get("board") if tracker else None
+    if tb and time.time() - tracker.status.get("t", 0) < 3:     # live template tracking beats the colour outline
+        res["board"] = {"cx_mm": tb["cx_mm"], "cy_mm": tb["cy_mm"], "w_mm": sim.board["size"][0],
+                        "h_mm": sim.board["size"][1], "yaw_deg": tb["yaw_deg"], "source": "topcam"}
     if res["board"]:
         b = res["board"]
         xy = skills.fixture_to_world(b["cx_mm"], b["cy_mm"])
@@ -464,12 +548,177 @@ def snap(req: SnapReq):
         raise HTTPException(404, str(e)) from e
 
 
+# ------------------------------------------------------------------ real top camera (IP webcam)
+def _topcam_cfg() -> dict:
+    c = tracker.cfg() if tracker else None
+    if not c:
+        raise HTTPException(404, "this bench has no real top camera (cameras.overview.real.url)")
+    return c
+
+
+@app.get("/api/topcam/status")
+def topcam_status():
+    c = tracker.cfg() if tracker else None
+    cal = tracker.cal if tracker else None
+    return _jsonable({
+        "configured": bool(c), "url": (c or {}).get("url"), "running": bool(tracker and tracker.running),
+        "follow": bool(tracker and tracker.follow), "source": sim.camera_source, "template": bool(tracker and tracker.matcher),
+        "calibration": None if not cal else {k: cal.get(k) for k in (
+            "time", "rms_checker_px", "rms_markers_px", "checker_corners", "checker_square_mm", "cam_pos_mm",
+            "fovy_deg", "px_per_mm_desk", "dist", "markers")},
+        "status": tracker.status if tracker else None,
+    })
+
+
+@app.get("/api/topcam/frame.jpg")
+def topcam_frame():
+    _topcam_cfg()
+    with tracker.lock:
+        jpeg, t = tracker.last_jpeg, tracker.last_t
+    if jpeg is None or time.time() - t > 0.5:      # tracker idle (twin mode): grab on demand
+        tracker.grab()
+        jpeg = tracker.last_jpeg
+    return Response(jpeg, media_type="image/jpeg", headers={"cache-control": "no-store"})
+
+
+_dmm_box: tuple | None = None
+_dmm_stream: topcam.FrameStream | None = None
+
+
+@app.get("/api/topcam/dmm.jpg")
+def topcam_dmm():
+    """Crop of the multimeter as the top cam sees it (fresh frame). No dedicated meter camera: the AI reads this."""
+    global _dmm_box, _dmm_stream
+    c = _topcam_cfg()
+    # MJPEG stream (fast, for timeline recording); single snapshot if the camera has no stream
+    url = c.get("video_url") or c["url"].replace("/shot.jpg", "/video")
+    if _dmm_stream is None or _dmm_stream.url != url:
+        _dmm_stream = topcam.FrameStream(url)
+    img = _dmm_stream.latest()
+    if img is None:
+        img = tracker.grab()
+    box = topcam.find_dmm(img) or _dmm_box       # an arm passing over the meter: keep the last place
+    if box is None:
+        raise HTTPException(404, "multimeter not in the top camera view (no orange holster found)")
+    _dmm_box = box
+    ok, buf = cv2.imencode(".jpg", topcam.dmm_crop(img, box), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    return Response(buf.tobytes(), media_type="image/jpeg", headers={"cache-control": "no-store", "x-box": ",".join(map(str, box))})
+
+
+@app.post("/api/topcam/calibrate")
+async def topcam_calibrate():
+    """Grab a frame, calibrate lens + camera pose + marker layout from the desk, save, reload the scene."""
+    _topcam_cfg()
+    bid = sim.cfg["bench"]["id"]
+    prev = json.loads(topcam.calib_path(bid).read_text()) if topcam.calib_path(bid).exists() else None
+    cal, err = None, "no frame"
+    for _ in range(3):      # best of a few frames (a hand or a shadow can spoil one)
+        img = await asyncio.to_thread(tracker.grab)
+        try:
+            c = await asyncio.to_thread(topcam.calibrate, img, sim.meta["fixture"], 25.0, prev)
+        except ValueError as e:
+            err = str(e)
+            continue
+        score = c["checker_corners"] + 10 * sum(not m.get("inferred") and not m.get("from_previous") for m in c["markers"])
+        if cal is None or score > cal[0]:
+            cal = (score, c)
+    if cal is None:
+        return {"ok": False, "error": err}
+    cal = cal[1]
+    topcam.calib_path(bid).write_text(json.dumps(cal, indent=1))
+    await asyncio.to_thread(sim.load_bench, bid)       # re-reads the yaml + calibration: markers + camera pose
+    tracker.reload()
+    return _jsonable({"ok": True, **{k: v for k, v in cal.items() if k not in ("R", "t", "K")}})
+
+
+class SourceReq(BaseModel):
+    source: Literal["twin", "real"]
+
+
+@app.post("/api/topcam/source")
+async def topcam_source(req: SourceReq):
+    """Switch the overview camera between the rendered twin and the real top camera. Real: the frames feed the
+    vision pipeline and the live tracker moves the twin's board to where the real one lies. Twin: pure simulation,
+    the board goes back to its configured placement."""
+    _topcam_cfg()
+    if req.source == "real" and tracker.cal is None:
+        return {"ok": False, "error": "calibrate the top camera first (Settings > Top camera)"}
+    if active_skills:
+        return {"ok": False, "error": "wait for the current robot skill to finish"}
+    sim.camera_source = req.source
+    if req.source == "real":
+        img = await asyncio.to_thread(tracker.grab)           # first sync right away, don't wait for the thread
+        st = await asyncio.to_thread(tracker.process, img)
+    else:
+        await asyncio.to_thread(sim.reset_board_pose)
+        st = None
+    sim.log("scene", f"overview camera -> {req.source}")
+    return _jsonable({"ok": True, "source": sim.camera_source, "status": st})
+
+
+@app.post("/api/topcam/sync")
+async def topcam_sync():
+    """One real frame -> twin update now (board pose), whatever the source."""
+    _topcam_cfg()
+    img = await asyncio.to_thread(tracker.grab)
+    st = await asyncio.to_thread(tracker.process, img)
+    if st.get("board") and sim.camera_source != "real":
+        b = st["board"]
+        st["applied"] = sim.set_board_pose_fixture(b["cx_mm"], b["cy_mm"], b["yaw_deg"])
+    return _jsonable({"ok": st.get("state") == "ok", "status": st})
+
+
+class FollowReq(BaseModel):
+    on: bool
+
+
+@app.post("/api/topcam/follow")
+def topcam_follow(req: FollowReq):
+    _topcam_cfg()
+    tracker.follow = req.on
+    return {"ok": True, "follow": tracker.follow}
+
+
+class TemplateReq(BaseModel):
+    corners_mm: list[list[float]] | None = None   # board BL, BR, TR, TL in fixture mm (default: last tracked pose)
+
+
+@app.post("/api/topcam/template")
+async def topcam_template(req: TemplateReq):
+    """(Re)capture the board's top-view template from the live frame (board must be at a known pose)."""
+    _topcam_cfg()
+    corners = req.corners_mm or (tracker.status.get("board") or {}).get("corners_mm")
+    if not corners or tracker.cal is None:
+        raise HTTPException(409, "need a calibration and the board corners (or a tracked board)")
+    img = await asyncio.to_thread(tracker.grab)
+    tmpl = topcam.make_template(img, tracker.cal, tracker.board_z_mm(), np.array(corners), tuple(sim.board["size"]))
+    p = topcam.template_path(sim.board["id"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    import cv2
+    cv2.imwrite(str(p), tmpl)
+    tracker.reload()
+    return {"ok": True, "path": str(p)}
+
+
 @app.get("/api/aruco/{marker_id}.png")
 def aruco(marker_id: int):
     return Response(vision.marker_png(marker_id), media_type="image/png")
 
 
 # ------------------------------------------------------------------ live stream
+@app.websocket("/ws/presentation")
+async def presentation_clock(websocket: WebSocket):
+    await websocket.accept()
+    sim.presentation_viewers += 1
+    try:
+        # The browser closes this socket on slide exit, completion or tab close.
+        await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        sim.presentation_viewers -= 1
+
+
 @app.websocket("/ws")
 async def ws(websocket: WebSocket):
     await websocket.accept()

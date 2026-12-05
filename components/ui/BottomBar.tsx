@@ -1,24 +1,17 @@
 "use client";
 // Global bar: Simulation / Real switch, speed override, E-stop, live status.
 import { useEffect, useRef, useState } from "react";
-import { useLoop } from "@/lib/loop";
+import { setBenchMode } from "@/lib/bench";
+import { stopLoop, useLoop } from "@/lib/loop";
 import { usePresentation } from "@/lib/presentation";
-import { simPost } from "@/lib/sim";
+import { simPost, skill } from "@/lib/sim";
 import { useBench } from "@/lib/store";
 
-function ModeSwitch() {
+export function ModeSwitch() {
   const mode = useBench((s) => s.state?.mode ?? "sim");
   const hw = useBench((s) => s.state?.hardware);
-  const set = async (m: "sim" | "real") => {
-    if (m === mode) return;
-    if (m === "real" && !window.confirm("Switch to REAL robot?\nThe physical arms will follow every command. Keep a hand on the E-stop.")) return;
-    try {
-      const r = await simPost<{ hardware?: { error?: string | null } }>("/api/mode", { mode: m });
-      if (r.hardware?.error) useBench.getState().addLog("warn", `hardware: ${r.hardware.error}`);
-    } catch (e) {
-      useBench.getState().addLog("error", (e as Error).message);
-    }
-  };
+  const running = useBench((s) => s.running || s.planning || s.benchSwitching);
+  const loopRunning = useLoop((s) => s.running);
   return (
     <div className="flex items-stretch h-full">
       {(["sim", "real"] as const).map((m) => {
@@ -26,14 +19,16 @@ function ModeSwitch() {
         return (
           <button
             key={m}
-            onClick={() => set(m)}
+            aria-pressed={on}
+            disabled={running || loopRunning}
+            onClick={() => setBenchMode(m)}
             className="px-4 uppercase tracking-[0.08em] text-[12px] transition-colors"
             style={{
               background: on ? (m === "real" ? "var(--red)" : "var(--yellow)") : "transparent",
               color: on ? "var(--black)" : "var(--white)",
             }}
           >
-            {m === "sim" ? "Simulation" : "Real"}
+            {m === "sim" ? "Simulation" : "Real robot"}
             {m === "real" && on && hw && <span className="ml-2 text-[10px]">{hw.connected ? "● hw" : "○ mirror"}</span>}
           </button>
         );
@@ -93,6 +88,51 @@ function Override() {
   );
 }
 
+/** Home buttons: retract out of the keep-out box, then plan a collision-free move to the `home` pose from the bench
+ *  yaml. "Both" parks leader then follower (same order as the executor's park steps). */
+function Home() {
+  const blocked = useBench((s) => s.running || s.planning || s.benchSwitching || (s.state?.estop ?? false));
+  const loopRunning = useLoop((s) => s.running);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const go = async (id: string, arms: string[]) => {
+    setBusy(id);
+    setErr(null);
+    try {
+      for (const arm of arms) await skill("retract", { arm });
+      for (const arm of arms) await skill("home", { arm });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const btns: [string, string, string[]][] = [
+    ["both", "Both", ["leader", "follower"]],
+    ["leader", "Red", ["leader"]],
+    ["follower", "Black", ["follower"]],
+  ];
+  return (
+    <div className="flex items-center gap-2 px-4 h-full" title={err ?? "Move the arms to their home pose"}>
+      <span className={`t-group m-0 ${err ? "text-red" : ""}`}>Home</span>
+      {btns.map(([id, label, arms]) => (
+        <button
+          key={id}
+          disabled={blocked || loopRunning || busy !== null}
+          onClick={() => void go(id, arms)}
+          className="text-[10px] uppercase px-2 h-[22px] hover:bg-yellow hover:text-black disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-inherit"
+          style={{
+            border: "1px solid var(--line)",
+            ...(busy === id ? { background: "var(--yellow)", color: "var(--black)" } : {}),
+          }}
+        >
+          {busy === id ? "…" : label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const anyMotion = () => {
   const b = useBench.getState();
   return b.running || useLoop.getState().running || Object.values(b.state?.arms ?? {}).some((a) => a.moving || a.busy);
@@ -105,7 +145,8 @@ export function EstopKey() {
     const k = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (usePresentation.getState().active && !anyMotion()) return;
-      simPost("/api/estop", { on: true }).catch(() => undefined);
+      void simPost("/api/estop", { on: true }).catch(() => undefined);
+      stopLoop();
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -115,11 +156,14 @@ export function EstopKey() {
 
 export function Estop({ floating = false, right = 14 }: { floating?: boolean; right?: number }) {
   const on = useBench((s) => s.state?.estop ?? false);
-  const toggle = (v: boolean) => simPost("/api/estop", { on: v }).catch(() => undefined);
+  const toggle = (v: boolean) => {
+    void simPost("/api/estop", { on: v }).catch(() => undefined);
+    if (v) stopLoop();
+  };
   return (
     <button
       onClick={() => toggle(!on)}
-      className={`${floating ? "absolute bottom-[14px] z-30 h-[44px] px-corners px-corners-sm" : "h-full"} px-5 uppercase tracking-[0.1em] text-[12px] font-bold flex items-center gap-3`}
+      className={`${floating ? "absolute top-[14px] z-[70] h-[44px] px-corners px-corners-sm" : "h-full"} px-5 uppercase tracking-[0.1em] text-[12px] font-bold flex items-center gap-3`}
       style={{ background: on ? "var(--white)" : "var(--red)", color: "var(--black)", ...(floating ? { right } : {}) }}
       title="Esc = E-stop"
     >
@@ -161,6 +205,8 @@ export function BottomBar() {
       <ModeSwitch />
       <div className="w-px" style={{ background: "var(--line)" }} />
       <Override />
+      <div className="w-px" style={{ background: "var(--line)" }} />
+      <Home />
       <div className="w-px" style={{ background: "var(--line)" }} />
       <Status />
       <div className="flex-1" />

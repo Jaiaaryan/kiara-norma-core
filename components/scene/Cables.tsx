@@ -1,5 +1,5 @@
 "use client";
-// Probe leads (MuJoCo capsule chains, live) + DMM patch leads (static) as smooth tubes, with 4 mm stackable banana plugs
+// Probe leads (one MuJoCo capsule chain each, jack -> clips -> gripper, live) + DMM patch leads (static) as smooth tubes, with 4 mm stackable banana plugs
 // and the BNC-to-dual-banana adapter on scope CH1 that feeds both instruments.
 import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
@@ -125,8 +125,10 @@ function Cable({ c, tail }: { c: CableMeta; tail: THREE.Vector3 }) {
   const q = useMemo(() => new THREE.Quaternion(), []);
   const tmp = useMemo(() => new THREE.Vector3(), []);
 
+  const lastPose = useRef(-1);
   useFrame(() => {
-    if (!poses.nbody) return;
+    if (!poses.nbody || poses.stamp === lastPose.current) return;
+    lastPose.current = poses.stamp;
     // anchor, body origins, tail of the last capsule (skip near-duplicates: CatmullRom hates zero-length spans)
     const list: THREE.Vector3[] = [];
     const push = (x: number, y: number, z: number) => {
@@ -164,6 +166,7 @@ function Cable({ c, tail }: { c: CableMeta; tail: THREE.Vector3 }) {
       <group ref={startPlug}>
         <BananaPlug color={c.color} />
       </group>
+      {c.clip_points?.map((p, i) => <CableClip key={i} at={p} yaw={c.clip_yaw?.[i] ?? 0} radius={c.radius} />)}
       {/* strain relief where the lead enters the printed carrier */}
       <group ref={endPlug}>
         <mesh position={[0, 0.005, 0]} castShadow>
@@ -175,27 +178,47 @@ function Cable({ c, tail }: { c: CableMeta; tail: THREE.Vector3 }) {
   );
 }
 
-/** Patch lead adapter post -> DMM jack: both ends fixed, drawn once from the sim's sag curve. */
-function StaticCable({ c }: { c: CableMeta }) {
+/** Adhesive cable clip on the bench (the sim pins the lead here; the rest of it moves freely). */
+function CableClip({ at, yaw, radius }: { at: [number, number, number]; yaw: number; radius: number }) {
+  // arch in the plane across the cable: local x = along the cable, the torus lies in local y-z
+  return (
+    <group position={[at[0], at[1], at[2] - radius]} rotation={[0, 0, yaw]}>
+      <mesh position={[0, 0, 0.0006]} receiveShadow>
+        <boxGeometry args={[0.014, 0.014, 0.0012]} />
+        <meshStandardMaterial color="#e8e8e4" roughness={0.6} />
+      </mesh>
+      <group position={[0, 0, radius]} rotation={[0, 0, Math.PI / 2]}>
+        <mesh rotation={[Math.PI / 2, 0, 0]} castShadow>
+          <torusGeometry args={[radius + 0.0012, 0.0011, 8, 18, Math.PI]} />
+          <meshStandardMaterial color="#e8e8e4" roughness={0.6} />
+        </mesh>
+      </group>
+    </group>
+  );
+}
+
+/** Patch lead between two jacks (both ends fixed), drawn once. */
+function FixedCable({ points, radius, color }: {
+  points: NonNullable<CableMeta["points"]>; radius: number; color: string;
+}) {
   const { geo, a, b } = useMemo(() => {
-    const p = (c.points ?? []).map((v) => new THREE.Vector3(v[0], v[1], v[2]));
+    const p = points.map((v) => new THREE.Vector3(...v));
     const curve = new THREE.CatmullRomCurve3(p, false, "centripetal");
     const n = p.length;
     const qa = new THREE.Quaternion().setFromUnitVectors(UP, p[1].clone().sub(p[0]).normalize());
     const qb = new THREE.Quaternion().setFromUnitVectors(UP, p[n - 2].clone().sub(p[n - 1]).normalize());
-    return { geo: new THREE.TubeGeometry(curve, 160, c.radius, 10, false), a: { p: p[0], q: qa }, b: { p: p[n - 1], q: qb } };
-  }, [c]);
-  if (!c.points?.length) return null;
+    return { geo: new THREE.TubeGeometry(curve, 160, radius, 10, false), a: { p: p[0], q: qa }, b: { p: p[n - 1], q: qb } };
+  }, [points, radius]);
   return (
     <group>
       <mesh geometry={geo} castShadow receiveShadow>
-        <meshPhysicalMaterial color={c.color} roughness={0.45} clearcoat={0.25} clearcoatRoughness={0.5} />
+        <meshPhysicalMaterial color={color} roughness={0.45} clearcoat={0.25} clearcoatRoughness={0.5} />
       </mesh>
       <group position={a.p} quaternion={a.q}>
-        <BananaPlug color={c.color} />
+        <BananaPlug color={color} />
       </group>
       <group position={b.p} quaternion={b.q}>
-        <BananaPlug color={c.color} />
+        <BananaPlug color={color} />
       </group>
     </group>
   );
@@ -266,7 +289,9 @@ export function Cables({ scene }: { scene: SceneMeta }) {
   return (
     <group>
       {scene.wiring && <Adapter w={scene.wiring} />}
-      {scene.cables.map((c) => (c.static ? <StaticCable key={c.name} c={c} /> : <Cable key={c.name} c={c} tail={tails[c.name]} />))}
+      {scene.cables.map((c) => (c.static
+        ? c.points && <FixedCable key={c.name} points={c.points} radius={c.radius} color={c.color} />
+        : <Cable key={c.name} c={c} tail={tails[c.name]} />))}
     </group>
   );
 }

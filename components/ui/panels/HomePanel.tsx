@@ -1,8 +1,9 @@
 "use client";
 // Test: what to check (prompt, or straight from the program on the board + its spec) -> AI plan -> plan check ->
 // edit -> run -> report.
-import { useRef } from "react";
-import { SKILL_TEXT, editPlan, generatePlan, makeReport, runPlan, stopRun } from "@/lib/executor";
+import { useLoop } from "@/lib/loop";
+import { useRef, useState } from "react";
+import { SKILL_TEXT, editPlan, generatePlan, isGroundNet, makeReport, runPlan, stopRun } from "@/lib/executor";
 import type { LintNote } from "@/lib/lint";
 import { expectedInterval, type Expectation, type Measurement } from "@/lib/plan";
 import { useBench } from "@/lib/store";
@@ -152,12 +153,14 @@ function PlanView() {
   const current = useBench((s) => s.currentStep);
   const results = useBench((s) => s.results);
   const targets = useBench((s) => s.targets);
-  const running = useBench((s) => s.running);
+  const testRunning = useBench((s) => s.running);
+  const loopRunning = useLoop((s) => s.running);
+  const running = testRunning || loopRunning;
   const label = (id: string) => plan.points.find((p) => p.id === id)?.label ?? id;
   const remove = (id: string) => editPlan((p) => ({ ...p, measurements: p.measurements.filter((x) => x.id !== id) }));
   return (
     <>
-      <Section label="Plan" right={source && <Chip>{source === "ai" ? "by the AI planner" : "from the sim netlist"}</Chip>}>
+      <Section label="Plan" right={source && <Chip>{source === "quick" ? "Defined test" : source === "ai" ? "AI planner" : source === "spec" ? "Board specification" : "Sim netlist"}</Chip>}>
         <p className="m-0 mb-3 text-[12px]">{plan.board_summary}</p>
         <LintNotes notes={lint} />
         {plan.assumptions.length > 0 && (
@@ -258,11 +261,83 @@ function PlanView() {
   );
 }
 
+const METRICS = {
+  voltage_dc: { label: "DC voltage", unit: "V" },
+  toggle_interval: { label: "Toggle interval", unit: "s" },
+  frequency: { label: "Frequency", unit: "Hz" },
+} as const;
+
+function TestDefinition({ disabled }: { disabled: boolean }) {
+  const board = useBench((s) => s.scene?.board);
+  const [terminal, setTerminal] = useState("");
+  const [quantity, setQuantity] = useState<keyof typeof METRICS>("voltage_dc");
+  const [lower, setLower] = useState("");
+  const [upper, setUpper] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const signals = (board?.pads ?? []).filter((p) => p.net && !isGroundNet(p.net));
+  const padId = signals.some((pad) => pad.id === terminal) ? terminal : "";
+  const { unit } = METRICS[quantity];
+
+  async function runDefinedTest() {
+    const min = lower === "" ? null : Number(lower);
+    const max = upper === "" ? null : Number(upper);
+    if (!padId || (min == null && max == null) || (min != null && !Number.isFinite(min)) || (max != null && !Number.isFinite(max)) || (min != null && max != null && min > max)) {
+      setError("Select a terminal and set at least one limit. Minimum cannot exceed maximum.");
+      return;
+    }
+    if (quantity !== "voltage_dc" && ((min != null && min <= 0) || (max != null && max <= 0))) {
+      setError("Timing and frequency limits must be positive.");
+      return;
+    }
+    setError(null);
+    const plan = await generatePlan({ quick: { padId, expectation: { quantity, unit, nominal: null, min, max } } });
+    if (!plan?.measurements.length) {
+      setError("Could not compile this test. Check the log for details.");
+      return;
+    }
+    if (!useBench.getState().state?.estop) await runPlan();
+  }
+
+  return (
+    <Section label="Define a measurement" right={board && <span className="text-[11px] text-grey">{board.name}</span>}>
+      <form onSubmit={(event) => { event.preventDefault(); void runDefinedTest(); }}>
+        <fieldset disabled={disabled} className="min-w-0 m-0 p-0 border-0 space-y-3">
+          <div>
+            <label htmlFor="quick-terminal" className="block text-[11px] text-grey">Signal terminal</label>
+            <select id="quick-terminal" className="field mt-1" required value={padId} onChange={(e) => setTerminal(e.target.value)}>
+              <option value="">Select a terminal</option>
+              {signals.map((p) => <option key={p.id} value={p.id}>{p.label} ({p.ref}) · {p.net}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="quick-quantity" className="block text-[11px] text-grey">Measure</label>
+            <select id="quick-quantity" className="field mt-1" value={quantity} onChange={(e) => {
+              setQuantity(e.target.value as keyof typeof METRICS);
+              setLower("");
+              setUpper("");
+            }}>
+              {Object.entries(METRICS).map(([key, metric]) => <option key={key} value={key}>{metric.label}</option>)}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-[11px] text-grey">Minimum ({unit})<input className="field mt-1" type="number" step="any" value={lower} onChange={(e) => setLower(e.target.value)} /></label>
+            <label className="text-[11px] text-grey">Maximum ({unit})<input className="field mt-1" type="number" step="any" value={upper} onChange={(e) => setUpper(e.target.value)} /></label>
+          </div>
+          <Btn type="submit" variant="cta" arrow disabled={!padId}>Run test</Btn>
+        </fieldset>
+        {error && <p className="text-red text-[11px] mb-0" role="alert">{error}</p>}
+      </form>
+    </Section>
+  );
+}
+
 export function HomePanel() {
   const prompt = useBench((s) => s.prompt);
-  const plan = useBench((s) => s.plan);
+  const plan = useBench((s) => s.planSource === "verification" ? null : s.plan);
   const planning = useBench((s) => s.planning);
-  const running = useBench((s) => s.running);
+  const testRunning = useBench((s) => s.running);
+  const loopRunning = useLoop((s) => s.running);
+  const running = testRunning || loopRunning;
   const report = useBench((s) => s.report);
   const reporting = useBench((s) => s.reporting);
   const connected = useBench((s) => s.connected);
@@ -270,75 +345,83 @@ export function HomePanel() {
   const dut = useBench((s) => s.dut);
   const board = useBench((s) => s.scene?.board.name);
   const ai = useBench((s) => s.aiConfigured);
+  const mode = useBench((s) => s.state?.mode);
+  const switching = useBench((s) => s.benchSwitching);
+  const moving = useBench((s) => Object.values(s.state?.arms ?? {}).some((arm) => arm.moving || arm.busy));
   const hasResults = useBench((s) => Object.keys(s.results).length > 0);
   const suggestions = useSuggestions();
-  const busy = !connected || planning || running;
+  const busy = !connected || !mode || planning || running || reporting || switching || moving || Boolean(estop);
   return (
     <div>
-      <Title sub="Say what to check, or let the planner read the program on the board and its spec. The arms place a black probe on GND and a red probe on the signal, cameras read the instruments.">
-        Auto <span className="text-yellow">Test</span>
+      <Title sub="Pick a signal and its acceptance limits. The bench chooses a ground point and measures the program already running.">
+        Quick <span className="text-yellow">Test</span>
       </Title>
 
-      <Section label="01 · Board">
-        <div className="text-[12px] mb-2">{board ?? "No board yet"}</div>
-        {dut && (
-          <div className="p-3 mb-2" style={{ borderLeft: "3px solid var(--yellow)", background: "#fff0660f" }}>
-            <div className="flex items-center gap-2 mb-1">
-              <span className="t-group m-0">Program on the board</span>
-              <Chip>
-                {dut.name} v{dut.version}
-              </Chip>
-            </div>
-            <div className="text-[12px]">
-              <span className="text-grey">Spec:</span> {dut.spec.text}
-            </div>
-            <div className="mt-2">
-              <Btn variant="cta" size="sm" arrow disabled={busy} onClick={() => generatePlan({ fromSpec: true })} title="No prompt needed: the tests are derived from the code and its spec">
-                {planning ? "Planning…" : "Generate from firmware + spec"}
-              </Btn>
-            </div>
-          </div>
-        )}
-        <details>
-          <summary className="t-group cursor-pointer">Add a photo of the board (optional)</summary>
-          <div className="mt-2">
-            <Upload />
-          </div>
-        </details>
-      </Section>
+      <TestDefinition key={board} disabled={busy || (mode === "real" && !ai)} />
+      {estop && <p className="text-yellow text-[11px]">Release the E-stop to run a test.</p>}
+      {mode === "real" && !ai && <p className="text-yellow text-[11px]">Configure OpenAI for physical camera readings.</p>}
+      {testRunning && !loopRunning && <Btn variant="danger" className="mb-4" onClick={stopRun}>Stop test</Btn>}
 
-      <Section label={dut ? "02 · Or ask in your own words" : "02 · Request"}>
-        <textarea className="field" rows={2} value={prompt} onChange={(e) => useBench.setState({ prompt: e.target.value })} placeholder={dut ? "e.g. does relay 1 switch every second?" : "e.g. check the 5 V rail and the PWM on pin 7. Empty = basic power-up check."} />
-        <div className="flex flex-wrap gap-1 mt-2">
-          {suggestions.map((x) => (
-            <button key={x} className="text-[10px] px-2 py-0.5 text-grey hover:text-black hover:bg-yellow" style={{ border: "1px solid var(--line)" }} onClick={() => useBench.setState({ prompt: x })}>
-              {x}
-            </button>
-          ))}
+      <details className="wiki-topic mb-5">
+        <summary>Plan from a prompt or board specification</summary>
+        <div>
+          <Section label="Board">
+            <div className="text-[12px] mb-2">{board ?? "No board yet"}</div>
+            {dut && (
+              <div className="p-3 mb-2" style={{ borderLeft: "3px solid var(--yellow)", background: "#fff0660f" }}>
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="t-group m-0">Program on the board</span>
+                  <Chip>
+                    {dut.name} v{dut.version}
+                  </Chip>
+                </div>
+                <div className="text-[12px]">
+                  <span className="text-grey">Spec:</span> {dut.spec.text}
+                </div>
+                <div className="mt-2">
+                  <Btn variant="cta" size="sm" arrow disabled={busy} onClick={() => generatePlan({ fromSpec: true })} title="Compile the board’s acceptance criteria into a test">
+                    {planning ? "Planning…" : "Generate from board spec"}
+                  </Btn>
+                </div>
+              </div>
+            )}
+            <details>
+              <summary className="t-group cursor-pointer">Add a photo of the board (optional)</summary>
+              <div className="mt-2">
+                <Upload />
+              </div>
+            </details>
+          </Section>
+
+          <Section label="Test request">
+            <textarea className="field" rows={2} value={prompt} onChange={(e) => useBench.setState({ prompt: e.target.value })} placeholder={dut ? "e.g. does relay 1 switch every second?" : "e.g. check the 5 V rail and the PWM on pin 7. Empty = basic power-up check."} />
+            <div className="flex flex-wrap gap-1 mt-2">
+              {suggestions.map((x) => (
+                <button key={x} className="text-[10px] px-2 py-0.5 text-grey hover:text-black hover:bg-yellow" style={{ border: "1px solid var(--line)" }} onClick={() => useBench.setState({ prompt: x })}>
+                  {x}
+                </button>
+              ))}
+            </div>
+          </Section>
+
+          <div className="flex gap-2 mb-2">
+            <Btn variant={dut && !prompt.trim() && !plan ? "line" : "cta"} arrow disabled={busy} onClick={() => generatePlan()}>
+              {planning ? "Planning…" : plan ? "Re-plan" : "Generate plan"}
+            </Btn>
+          </div>
+          <div className="text-[10px] text-grey">
+            {ai === false ? "No OpenAI key: the plan comes from the simulator's netlist (simulation only)." : "The AI picks points and expectations. The bench procedure is fixed and the plan is checked before it runs."}
+          </div>
         </div>
-      </Section>
+      </details>
 
-      <div className="flex gap-2 mb-2">
-        <Btn variant={dut && !prompt.trim() && !plan ? "line" : "cta"} arrow disabled={busy} onClick={() => generatePlan()}>
-          {planning ? "Planning…" : plan ? "Re-plan" : "Generate plan"}
+      {plan && !running && (
+        <Btn className="mb-5" variant="line" arrow disabled={busy || plan.measurements.length === 0} onClick={() => runPlan()}>
+          {hasResults ? "Run plan again" : "Run reviewed plan"}
         </Btn>
-        {plan && !running && (
-          <Btn variant="cta" arrow disabled={planning || estop || plan.measurements.length === 0} onClick={() => runPlan()}>
-            Run
-          </Btn>
-        )}
-        {running && (
-          <Btn variant="danger" onClick={stopRun}>
-            Stop
-          </Btn>
-        )}
-      </div>
-      <div className="text-[10px] text-grey mb-6">
-        {ai === false ? "No OpenAI key: the plan comes from the simulator's netlist (simulation only)." : "The AI picks points and expectations. The bench procedure is fixed and the plan is checked before it runs."}
-        {estop ? " E-stop is latched." : ""}
-      </div>
+      )}
 
-      {report && (
+      {plan && report && (
         <Section label="Result">
           <button
             className="w-full text-left p-3"

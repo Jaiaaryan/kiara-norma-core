@@ -47,6 +47,11 @@ def marker_png(marker_id: int, px: int = 400) -> bytes:
 
 def detect_markers(img: np.ndarray):
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    # From kiara/main's table-tag detector: refine small marker corners at 2x,
+    # then return original pixels so downstream intrinsics stay in the camera frame.
+    scale = 2 if gray.shape[1] < 1000 else 1
+    if scale > 1:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     det = cv2.aruco.ArucoDetector(aruco_dict(), params)
@@ -54,8 +59,20 @@ def detect_markers(img: np.ndarray):
     out = {}
     if ids is not None:
         for c, i in zip(corners, ids.flatten()):
-            out[int(i)] = c.reshape(4, 2)
+            out[int(i)] = c.reshape(4, 2) / scale
     return out
+
+
+def marker_corners_mm(mk: dict) -> np.ndarray:
+    """OpenCV corner order (TL, TR, BR, BL of the marker image) in the fixture frame, honouring the printed rotation."""
+    cx, cy = mk["center"][0] * 1000, mk["center"][1] * 1000
+    s = mk["size"] * 1000 / 2
+    a = math.radians(mk.get("rot_deg", 0))
+    ca, sa = math.cos(a), math.sin(a)
+    out = []
+    for x, y in [(-s, s), (s, s), (s, -s), (-s, -s)]:
+        out.append([cx + ca * x - sa * y, cy + sa * x + ca * y, 0.0])
+    return np.array(out)
 
 
 def intrinsics(width: int, height: int, fovy_deg: float) -> np.ndarray:
@@ -70,12 +87,10 @@ def locate_fixture(img: np.ndarray, fixture: dict, fovy_deg: float | None, plane
     found = detect_markers(img)
     obj, imgp, used = [], [], []
     for mk in fixture["markers"]:
-        if mk["id"] not in found:
+        if mk["id"] not in found or mk.get("inferred"):
             continue
-        cx, cy = mk["center"][0] * 1000, mk["center"][1] * 1000
-        s = mk["size"] * 1000 / 2
-        # OpenCV corner order: TL, TR, BR, BL (marker image upright == fixture +y up)
-        obj += [[cx - s, cy + s, 0], [cx + s, cy + s, 0], [cx + s, cy - s, 0], [cx - s, cy - s, 0]]
+        # OpenCV corner order: TL, TR, BR, BL of the marker image (rot_deg: how the sheet lies on the desk)
+        obj += marker_corners_mm(mk).tolist()
         imgp += found[mk["id"]].tolist()
         used.append(mk["id"])
     if len(used) < 2:

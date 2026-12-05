@@ -9,6 +9,7 @@ bench:              # bench profile shown in the app's bench switcher (GET /api/
   description: "The end goal: ELABO bench, scope + bench DMM, two ElRobots with printed probe grippers."
 
 sim:
+  presentation_speed: 3  # simulated seconds per wall-clock second during the live slide
   timestep: 0.002
   stream_hz: 30
   state_hz: 10
@@ -36,13 +37,14 @@ fixture:            # 3D-printed PCB fixture plate with 4 ArUco markers (DICT_4X
   marker_ids: [0, 1, 2, 3]   # order: bottom-left, bottom-right, top-right, top-left
 
 board:              # which PCB is placed on the fixture in simulation (sim/boards/*.json)
-  id: automation_hat   # Pimoroni Automation HAT on a Raspberry Pi (others: mcu_devboard, power_board, sensor_node)
+  id: automation_hat   # Pimoroni Automation HAT on a Raspberry Pi Zero W v1.1 in a printed holder (others: mcu_devboard, power_board, sensor_node)
   offset: [0.0, 0.0]   # board center offset from fixture center (m)
   yaw_deg: 0
+  nudge_step: 0.003    # ↑ / ↓ keys (or the Board buttons) slide the Pi Zero + HAT in fixture Y
+  nudge_limit: 0.012   # maximum displacement from the initial placement
 
 dut:                # the program on the board (sim/dut/<firmware of the board json>)
-  ssh: null         # real mode deploy: {host: raspberrypi.local, user: pi, path: "~/relay_blink.py"} (key login);
-                    # null -> the operator gets a dialog with what to copy and start
+  ssh: null         # {host, user, path, restart} for key-based Pi deployment; null prompts the operator
 
 arms:
   - name: follower
@@ -113,11 +115,16 @@ instruments:
     jacks: {V: [0.085, 0.056], COM: [0.085, 0.030]}   # front-face coords (x from center, z from bottom)
     scpi: null                      # e.g. "192.168.1.61:5025"
 
-cables:   # dynamic = MuJoCo capsule chains (ball joints); static = drawn once (both ends fixed)
-  - {name: red_probe_lead, from: {adapter: red}, to: {arm: leader}, length: 1.10, radius: 0.0018, segments: 22, color: "#c41e1e"}
-  - {name: black_probe_lead, from: {adapter: black}, to: {arm: follower}, length: 0.95, radius: 0.0018, segments: 20, color: "#161616"}
-  - {name: dmm_patch_red, from: {adapter: red}, to: {instrument: dmm, jack: V}, length: 0.62, radius: 0.0016, color: "#c41e1e", static: true}
-  - {name: dmm_patch_black, from: {adapter: black}, to: {instrument: dmm, jack: COM}, length: 0.62, radius: 0.0016, color: "#161616", static: true}
+cables:   # probe leads: one simulated cable jack -> route waypoints (on the table) -> `length` m of free slack -> gripper;
+          # clips = route indices pinned by a cable clip (default: the last one). static = drawn once (both ends fixed)
+  - {name: red_probe_lead, from: {adapter: red}, to: {arm: leader}, length: 0.38, radius: 0.0018, segments: 16, color: "#c41e1e",
+     route: [[0.109, 0.162, 0.026], [0.061, 0.149, 0.010], [-0.200, 0.142, 0.009], [-0.226, 0.105, 0.009]]}
+  - {name: black_probe_lead, from: {adapter: black}, to: {arm: follower}, length: 0.42, radius: 0.0018, segments: 14, color: "#161616",
+     route: [[0.098, 0.168, 0.013], [0.199, 0.153, 0.010], [0.247, 0.120, 0.009]]}
+  - {name: dmm_patch_red, from: {adapter: red}, to: {instrument: dmm, jack: V}, length: 0.62, radius: 0.0016, color: "#c41e1e", static: true,
+     route: [[0.079, 0.130, 0.015], [-0.200, 0.130, 0.012], [-0.228, 0.112, 0.035]]}
+  - {name: dmm_patch_black, from: {adapter: black}, to: {instrument: dmm, jack: COM}, length: 0.62, radius: 0.0016, color: "#161616", static: true,
+     route: [[0.063, 0.121, 0.011], [-0.202, 0.121, 0.011], [-0.231, 0.108, 0.023]]}
 
 cameras:   # sim: rendered by three.js | real: USB webcams (device picked per role in Settings)
   overview:   # 45deg camera in front of the cell, sees the ArUco fixture -> PCB localisation
@@ -160,6 +167,9 @@ motion:
   approach_clearance: 0.012   # above the keep-out box before the guarded descent
   keepout_height: 0.022       # assumed max component height above board top (real PCBs are unknown)
   descent_speed: 0.02         # m/s guarded descent
+  descent_fast_speed: 0.08    # m/s through free air down to the slow zone (guard stays armed)
+  descent_slow_zone: 0.006    # m: creep at descent_speed for the last bit before the expected contact
+  retract_speed: 0.08         # m/s back out along the probe axis
   servo_kp: 40                # joint stiffness of the servo position loop (Nm/rad): sim actuators + deflection compensation
   overtravel: 0.003           # how far below board top the guarded move may go
   max_tilt_deg: 28            # max probe tilt from vertical (a needle slips on flat copper beyond ~30 deg)

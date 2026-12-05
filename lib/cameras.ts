@@ -1,6 +1,7 @@
 "use client";
 // Camera hub: one API for the 4 camera roles. Sim mode renders virtual three.js cameras of the twin;
 // real mode grabs frames from USB webcams (getUserMedia, device per role from Settings).
+import { SIM_URL } from "./sim";
 import { useBench, useSettings } from "./store";
 import type { CameraRole } from "./types";
 
@@ -50,7 +51,7 @@ export async function startUsb(role: CameraRole): Promise<HTMLVideoElement | nul
   if (cur && cur.deviceId === cfg.deviceId && cur.stream.active) return cur.video;
   stopUsb(role);
   const stream = await navigator.mediaDevices.getUserMedia({
-    video: { deviceId: { exact: cfg.deviceId }, width: { ideal: cfg.width }, height: { ideal: cfg.height } },
+    video: { deviceId: { exact: cfg.deviceId }, width: { ideal: cfg.width }, height: { ideal: cfg.height }, frameRate: { ideal: 30 } },
   });
   const video = document.createElement("video");
   video.muted = true;
@@ -78,10 +79,36 @@ function grabVideo(video: HTMLVideoElement): string {
   return c.toDataURL("image/jpeg", 0.92);
 }
 
+// ------------------------------------------------------------------------------------------ IP camera
+/** Roles backed by a network camera that the sim server grabs (cameras.<role>.real.url, today: the top cam). */
+export const ipCam = (role: CameraRole) => !!useBench.getState().scene?.cameras[role]?.real?.url;
+/** Real frames for this role right now: real robot mode, or the twin switched to the real top camera. */
+export const usesIpCam = (role: CameraRole) => {
+  const st = useBench.getState().state;
+  return ipCam(role) && (st?.mode === "real" || st?.camera_source === "real");
+};
+export const ipCamFrameUrl = () => `${SIM_URL}/api/topcam/frame.jpg?t=${Date.now()}`;
+
+async function grabIpCam(url = ipCamFrameUrl()): Promise<string> {
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error(`top camera: ${r.status} ${await r.text()}`);
+  const blob = await r.blob();
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result as string);
+    fr.onerror = () => rej(fr.error);
+    fr.readAsDataURL(blob);
+  });
+}
+
+/** The multimeter has no camera of its own: it lies in the real top cam's view and the sim server crops it out. */
+export const topCamSeesDmm = () => ipCam("overview") && useBench.getState().state?.mode === "real";
+export const grabDmmFromTopCam = () => grabIpCam(`${SIM_URL}/api/topcam/dmm.jpg?t=${Date.now()}`);
+
 // ------------------------------------------------------------------------------------------ API
 export function cameraFovy(role: CameraRole): number {
   const mode = useBench.getState().state?.mode ?? "sim";
-  if (mode === "real") return useSettings.getState().cameras[role].fovy;
+  if (mode === "real" && !useBench.getState().scene?.cameras[role]?.calibrated) return useSettings.getState().cameras[role].fovy;
   return useBench.getState().scene?.cameras[role]?.fovy_deg ?? useSettings.getState().cameras[role].fovy;
 }
 
@@ -90,7 +117,9 @@ export async function captureCamera(role: CameraRole): Promise<{ image: string; 
   const { state, scene } = useBench.getState();
   const mode = state?.mode ?? "sim";
   let image: string;
-  if (mode === "real") {
+  if (usesIpCam(role)) {
+    image = await grabIpCam();
+  } else if (mode === "real") {
     const video = (await startUsb(role)) ?? null;
     if (!video) throw new Error(`no USB camera assigned to "${role}" (Settings > Cameras)`);
     image = grabVideo(video);

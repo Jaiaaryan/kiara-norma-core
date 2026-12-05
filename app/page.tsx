@@ -1,5 +1,5 @@
-import App from "@/components/App";
+import { SimulatorControls } from "@/components/App";
 
 export default function Page() {
-  return <App />;
+  return <SimulatorControls />;
 }

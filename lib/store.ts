@@ -6,7 +6,7 @@ import type { LintNote } from "./lint";
 import type { MeasurementResult, Plan, Report, Target } from "./plan";
 import type { BenchInfo, CameraRole, SceneMeta, SimState } from "./types";
 
-export type Page = "loop" | "home" | "manual" | "settings" | "wiki"; // loop: agent loop (code -> verify -> fix), home: AI test run
+export type Page = "loop" | "home" | "manual"; // Vibe, Quick Test, Manual
 
 export type StepStatus = "pending" | "running" | "done" | "error" | "skipped";
 export interface LogLine {
@@ -42,7 +42,7 @@ interface BenchStore {
   photo: string | null;
   pcb: PcbLocation | null;
   plan: Plan | null;
-  planSource: "ai" | "netlist" | null; // who wrote the plan: the AI planner or the sim netlist (ground truth / no key)
+  planSource: "ai" | "netlist" | "spec" | "quick" | "verification" | null;
   lint: LintNote[]; // deterministic plan check (lib/lint.ts)
   stepStatus: StepStatus[];
   currentStep: number;
@@ -128,7 +128,7 @@ export const useSettings = create<SettingsStore>()(
   persist(
     (set) => ({
       cameras: { overview: { ...cam(40), width: 1920, height: 1080 }, gripper: cam(58), scope: cam(20), dmm: cam(16) },
-      quality: "high",
+      quality: "medium",
       showCollision: false,
       showKeepout: true,
       showTcp: true,

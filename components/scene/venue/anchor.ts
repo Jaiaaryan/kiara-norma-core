@@ -5,26 +5,27 @@ import { create } from "zustand";
 import * as THREE from "three";
 
 export type V3 = [number, number, number];
-export type AnchorName = "makerspace" | "eventroom";
+export type AnchorName = "makerspace" | "teamroom";
 
 // Levels (V frame). The lab bench stands upstairs: table top z = 0, floor z = -0.75.
 export const ZU = -0.75; // upper floor (maker space)
-export const ZG = -4.35; // ground floor (hall + event room)
+export const ZG = -3.55; // lower workshop floor visible from the maker-space railing
 export const ZC = 2.55; // ceiling of the upper floor / the double-height hall
-export const ZCE = ZU - 0.3; // event room ceiling (underside of the upper slab)
 export const Y_BRICK = 0.85; // brick wall behind the bench row
 export const Y_EDGE = -6.5; // mezzanine edge (railing), hall void south of it
 export const Y_S = -10.5; // street facade
 export const X_W = -11;
-export const X_ER = 5; // event room starts here (ground floor)
+export const X_ER = 5; // glass partition between the event room and maker space
 export const X_E = 17;
-export const Y_ERN = -2.0; // event room north wall
+export const Y_ERN = -3.4; // event room north wall
+export const EVENT_STAGE_Z = ZU - 0.60;
+export const VESTIBULE_X = X_ER - 1.65;
+export const VESTIBULE_Y = -4.25; // center of the doorway on the upper event aisle
 
 /** V-frame point that becomes the world origin + yaw of the venue about z. */
 export const ANCHORS: Record<AnchorName, { at: V3; yaw: number; label: string }> = {
   makerspace: { at: [0, 0, 0], yaw: 0, label: "Maker space, electronics benches" },
-  // hackathon rig: white table on the event room floor, 1.5 m in front of the left display cart (display behind the rig)
-  eventroom: { at: [8.2, -8.45, ZG + 0.75], yaw: Math.PI, label: "Event room, next to the displays" },
+  teamroom: { at: [9.6, -1.15, ZU + 0.75], yaw: 0, label: "First-floor team room" },
 };
 
 interface VenueStore {
@@ -35,7 +36,7 @@ export const useVenue = create<VenueStore>((set) => ({ override: null, setAnchor
 if (typeof window !== "undefined") Object.assign(window, { __venue: { setAnchor: (a: AnchorName | null) => useVenue.getState().setAnchor(a), ANCHORS } });
 
 export const anchorFor = (benchId: string | undefined, override: AnchorName | null): AnchorName =>
-  override ?? (benchId === "hackathon" ? "eventroom" : "makerspace");
+  override ?? (benchId === "hackathon" ? "teamroom" : "makerspace");
 
 /** Venue point -> world (MuJoCo frame) for the given anchor. */
 export function venueToWorld(p: V3, anchor: AnchorName): V3 {

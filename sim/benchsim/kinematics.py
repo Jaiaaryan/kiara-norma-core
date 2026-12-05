@@ -159,56 +159,64 @@ class ArmKin:
 
     def ik(self, target: np.ndarray, axis: np.ndarray | None, seed: np.ndarray, iters: int = 250,
            pos_tol: float = 3e-4, ang_tol_deg: float = 1.0, rest: np.ndarray | None = None) -> tuple[np.ndarray, float, float]:
-        """axis: desired tool z-axis direction in world (e.g. [0,0,-1] = pointing down), None = position only."""
+        """axis: desired tool z-axis direction in world (e.g. [0,0,-1] = pointing down), None = position only.
+        Damped least squares + nullspace pull. Gives up early on a seed that has stalled far from the goal
+        (stuck on a joint limit) - most random seeds in solve() do, and they used to burn all 250 iterations."""
         m, d = self.pl.model, self.pl.data
         q = self.clip(seed.copy())
         rest = self.rest if rest is None else rest
         jacp = np.zeros((3, m.nv))
         jacr = np.zeros((3, m.nv))
         w_rot = 0.15  # m per rad
-        lam = 0.02
+        lam2 = 0.02 ** 2
+        nrow = 3 if axis is None else 6
+        damp = lam2 * np.eye(nrow)
+        J = np.empty((nrow, 7))
+        e = np.empty(nrow)
+        I7 = np.eye(7)
+        mid = (self.lo + self.hi) / 2
+        span = (self.hi - self.lo) / 2
+        if axis is not None:
+            ax0, ax1, ax2 = float(axis[0]), float(axis[1]), float(axis[2])
         pe = ae = 1e9
-        for _ in range(iters):
+        stall_ref = 1e9   # error 25 iterations ago (stall check)
+        for it in range(iters):
             self.write(q)
             mujoco.mj_kinematics(m, d)
             mujoco.mj_comPos(m, d)
             p = d.site_xpos[self.tcp]
-            R = d.site_xmat[self.tcp].reshape(3, 3)
-            e_p = target - p
-            pe = float(np.linalg.norm(e_p))
+            e[:3] = target - p
+            pe = math.sqrt(float(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]))
             if axis is not None:
-                z = R[:, 2]
-                e_r = np.cross(z, axis)
-                ae = math.degrees(math.atan2(np.linalg.norm(e_r), float(np.dot(z, axis))))
+                R = d.site_xmat[self.tcp]   # row-major 3x3: column 2 = elements 2, 5, 8
+                z0, z1, z2 = float(R[2]), float(R[5]), float(R[8])
+                c0, c1, c2 = z1 * ax2 - z2 * ax1, z2 * ax0 - z0 * ax2, z0 * ax1 - z1 * ax0   # z x axis
+                ae = math.degrees(math.atan2(math.sqrt(c0 * c0 + c1 * c1 + c2 * c2), z0 * ax0 + z1 * ax1 + z2 * ax2))
+                e[3], e[4], e[5] = w_rot * c0, w_rot * c1, w_rot * c2
             else:
-                e_r = np.zeros(3)
                 ae = 0.0
             if pe < pos_tol and ae < ang_tol_deg:
                 break
-            mujoco.mj_jacSite(m, d, jacp, jacr, self.tcp)
-            Jp = jacp[:, self.dadr]
-            Jr = jacr[:, self.dadr]
+            if it and it % 25 == 0:
+                err = pe + 0.003 * ae
+                if err > 0.01 and err > 0.9 * stall_ref:   # >1 cm off and <10 % progress in 25 iterations: hopeless
+                    break
+                stall_ref = err
+            mujoco.mj_jacSite(m, d, jacp, jacr if axis is not None else None, self.tcp)
+            J[:3] = jacp[:, self.dadr]
             if axis is not None:
-                J = np.vstack([Jp, w_rot * Jr])
-                e = np.concatenate([e_p, w_rot * e_r])
-            else:
-                J, e = Jp, e_p
+                J[3:] = w_rot * jacr[:, self.dadr]
             # limit step size for stability
-            n = np.linalg.norm(e)
-            if n > 0.05:
-                e = e * (0.05 / n)
-            JJt = J @ J.T + (lam ** 2) * np.eye(J.shape[0])
-            dq = J.T @ np.linalg.solve(JJt, e)
+            n = float(np.linalg.norm(e))
+            ev = e * (0.05 / n) if n > 0.05 else e
+            Jpinv = J.T @ np.linalg.inv(J @ J.T + damp)
+            dq = Jpinv @ ev
             # nullspace: toward rest + away from joint limits
-            Jpinv = J.T @ np.linalg.inv(JJt)
-            N = np.eye(7) - Jpinv @ J
-            mid = (self.lo + self.hi) / 2
-            span = (self.hi - self.lo) / 2
             pull = rest - q
             if axis is not None:
                 pull[6] = 0.0   # roll about the probe axis is free: keep the seed's roll (camera side) instead
             dq_null = 0.05 * pull - 0.05 * ((q - mid) / span) ** 3
-            dq = dq + N @ dq_null
+            dq += dq_null - Jpinv @ (J @ dq_null)
             q = self.clip(q + dq)
         return q, pe, ae
 
@@ -234,7 +242,12 @@ class ArmKin:
         seeds = base + rolled + [rng.uniform(self.lo * 0.7, self.hi * 0.7) for _ in range(n_random)]
         best: IKResult | None = None
         prefer = seeds[0] if prefer is None else prefer
-        for s in seeds:
+        n_det = len(base) + len(rolled)
+        for i, s in enumerate(seeds):
+            if i == n_det and side_pref is None and best is not None and best.ok:
+                # seed + wrist rolls already gave a collision-free pose: skip the random restarts. Not with a
+                # side preference - there a random seed can find a better wrist posture (keeps the arms apart)
+                break
             q, pe, ae = self.ik(target, axis, s)
             if pe > 1e-3 or ae > 2.0:
                 continue

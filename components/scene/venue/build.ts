@@ -3,7 +3,7 @@
 // Modelled after the photos of the KIT maker space: event room with tiered seating, double-height hall with mezzanine,
 // maker space with the electronics benches by the brick wall. Scale is compressed.
 import { rng } from "@/lib/three-utils";
-import { X_E, X_ER, X_W, Y_BRICK, Y_EDGE, Y_ERN, Y_S, ZC, ZCE, ZG, ZU, type V3 } from "./anchor";
+import { ANCHORS, EVENT_STAGE_Z, VESTIBULE_X, VESTIBULE_Y, X_E, X_ER, X_W, Y_BRICK, Y_EDGE, Y_ERN, Y_S, ZC, ZG, ZU, type V3 } from "./anchor";
 import { Batch } from "./batch";
 
 const ALU = "#b8bbbe";
@@ -14,17 +14,23 @@ const BLUE = "#2456b8";
 const ORANGE = "#e8641e";
 const CONCRETE = "#a19f9a";
 const CONCRETE_D = "#8b8984";
-const OAK = "#c9a770";
+const OAK = "#c7a576";
 const D = Math.PI / 180;
 
 // ---------------------------------------------------------------------------------------------- furniture
 /** Black/blue lab chair. Origin on the floor, backrest at +y. */
 function labChair(b: Batch, p: V3, yaw: number) {
   b.at(p, yaw, () => {
-    for (let k = 0; k < 5; k++) b.bar("matte", [0, 0, 0.06], [Math.cos(k * 72 * D) * 0.3, Math.sin(k * 72 * D) * 0.3, 0.04], 0.035, BLACK);
+    b.contact([0, 0, 0], 0.86, 0.88);
+    for (let k = 0; k < 5; k++) {
+      const x = Math.cos(k * 72 * D) * 0.3;
+      const y = Math.sin(k * 72 * D) * 0.3;
+      b.bar("matte", [0, 0, 0.085], [x, y, 0.06], 0.031, BLACK);
+      b.rod("matte", [x - 0.017, y, 0.029], [x + 0.017, y, 0.029], 0.028, BLACK);
+    }
     b.rod("metal", [0, 0, 0.05], [0, 0, 0.42], 0.025, "#8a8d90");
-    b.box("matte", [0, 0, 0.46], [0.46, 0.44, 0.08], BLACK);
-    b.box("matte", [0, 0.21, 0.78], [0.42, 0.07, 0.46], BLACK, [-8, 0, 0]);
+    b.box("matte", [0, 0, 0.46], [0.46, 0.44, 0.08], "#393b40");
+    b.box("matte", [0, 0.21, 0.78], [0.38, 0.07, 0.44], BLACK, [-8, 0, 0]);
     b.box("gloss", [-0.215, 0.2, 0.6], [0.035, 0.1, 0.13], BLUE);
     b.box("gloss", [0.215, 0.2, 0.6], [0.035, 0.1, 0.13], BLUE);
   });
@@ -33,47 +39,35 @@ function labChair(b: Batch, p: V3, yaw: number) {
 /** Shell chair on a black sled frame (event room). Origin on the floor, faces -y. */
 function shellChair(b: Batch, p: V3, yaw: number, c: string) {
   b.at(p, yaw, () => {
+    b.contact([0, 0, 0], 0.66, 0.64);
     for (const s of [-1, 1]) {
-      b.box("matte", [s * 0.21, 0, 0.012], [0.016, 0.44, 0.016], BLACK);
-      b.bar("matte", [s * 0.21, -0.21, 0.01], [s * 0.2, -0.17, 0.44], 0.016, BLACK);
-      b.bar("matte", [s * 0.21, 0.21, 0.01], [s * 0.2, 0.16, 0.44], 0.016, BLACK);
+      b.rod("matte", [s * 0.233, -0.23, 0.01], [s * 0.233, 0.21, 0.01], 0.008, BLACK);
+      b.rod("matte", [s * 0.233, -0.23, 0.01], [s * 0.183, -0.15, 0.44], 0.008, BLACK);
+      b.rod("matte", [s * 0.233, 0.21, 0.01], [s * 0.178, 0.125, 0.45], 0.008, BLACK);
     }
-    b.box("gloss", [0, -0.01, 0.45], [0.43, 0.4, 0.03], c);
-    b.box("gloss", [0, 0.2, 0.66], [0.43, 0.03, 0.42], c, [-10, 0, 0]);
-  });
-}
-
-/** Small ElRobot-like arm (ghost of the twin on the neighbouring benches). Origin = base on the table, leans towards side*x. */
-function ghostArm(b: Batch, p: V3, side: number, probe: string) {
-  b.at(p, 0, () => {
-    const J: V3[] = [
-      [0, 0, 0],
-      [0, 0, 0.1],
-      [-side * 0.03, 0.03, 0.24],
-      [side * 0.1, -0.01, 0.3],
-      [side * 0.16, -0.03, 0.18],
-    ];
-    b.box("matte", [0, 0, 0.035], [0.08, 0.08, 0.07], "#ecebe6");
-    for (let i = 1; i < J.length - 1; i++) b.bar("matte", J[i], J[i + 1], 0.042, "#ecebe6");
-    b.bar("matte", J[0], J[1], 0.05, "#ecebe6");
-    for (let i = 1; i < J.length; i++) b.box("matte", J[i], [0.05, 0.05, 0.05], "#26282b", [0, 0, 30]);
-    b.rod("gloss", J[4], [side * 0.185, -0.04, 0.03], 0.006, probe);
+    b.rod("matte", [-0.233, -0.23, 0.01], [0.233, -0.23, 0.01], 0.008, BLACK);
+    b.seat(c);
   });
 }
 
 /** ELABO-style bench like the twin's. Origin = table top centre, operator on -y. */
-function elaboBench(b: Batch, p: V3, yaw: number, o: { fume?: boolean; scope?: boolean; robots?: boolean; chairs?: number; seed: number }) {
+function elaboBench(b: Batch, p: V3, yaw: number, o: { fume?: boolean; chairs: number; seed: number }) {
   const r = rng(o.seed);
   b.at(p, yaw, () => {
-    b.box("matte", [0, 0, -0.015], [1.6, 0.8, 0.03], "#cfd0cb");
-    b.box("matte", [0, -0.05, 0.002], [1.2, 0.6, 0.004], "#5f7d9a");
+    b.contact([0, 0, ZU], 1.96, 1.26);
+    b.box("matte", [0, 0, -0.015], [1.6, 0.8, 0.03], "#e1e3e3");
+    b.box("matte", [0, -0.399, -0.018], [1.6, 0.008, 0.024], BLACK);
+    b.box("matte", [0.12, -0.015, 0.002], [1.02, 0.60, 0.004], "#868d91");
     for (const sx of [-1, 1]) {
       for (const sy of [-1, 1]) b.box("metal", [sx * 0.75, sy * 0.35, -0.39], [0.05, 0.05, 0.72], ALU);
       b.box("metal", [sx * 0.78, 0.36, 0.625], [0.045, 0.045, 1.25], ALU);
       b.box("metal", [sx * 0.75, 0, -0.62], [0.04, 0.66, 0.04], ALU);
     }
     b.box("matte", [0, 0.36, 0.47], [1.52, 0.1, 0.22], "#d3d4cf");
-    for (const x of [-0.6, -0.48, -0.36, 0.42, 0.54, 0.66]) b.box("matte", [x, 0.308, 0.47], [0.075, 0.006, 0.075], "#24262b");
+    for (const x of [-0.64, -0.54, -0.44, 0.44, 0.54, 0.64]) {
+      b.rod("metal", [x, 0.31, 0.47], [x, 0.298, 0.47], 0.027, ALU);
+      b.rod("matte", [x, 0.298, 0.47], [x, 0.295, 0.47], 0.021, BLACK);
+    }
     b.box("matte", [-0.12, 0.306, 0.47], [0.09, 0.008, 0.09], "#e2c21e");
     b.rod("gloss", [-0.12, 0.31, 0.47], [-0.12, 0.285, 0.47], 0.028, "#c8251d");
     b.box("matte", [0.12, 0.306, 0.5], [0.16, 0.006, 0.05], "#31343a");
@@ -88,23 +82,21 @@ function elaboBench(b: Batch, p: V3, yaw: number, o: { fume?: boolean; scope?: b
         b.rod("matte", [fx + s * 0.3, 0.32, 1.0], [fx + s * 0.36, 0.3, 0.66], 0.04, "#7c7f84");
       }
     }
-    if (o.scope) {
-      const sx = -0.15 + r() * 0.5;
-      b.box("matte", [sx, 0.2, 0.09], [0.33, 0.13, 0.17], "#d7d7d2");
-      b.box("gloss", [sx - 0.05, 0.133, 0.095], [0.19, 0.004, 0.12], "#10151a");
+    const sx = -0.22 + r() * 0.3;
+    b.box("matte", [sx, 0.2, 0.09], [0.35, 0.16, 0.17], "#d7d7d2");
+    b.box("gloss", [sx - 0.05, 0.118, 0.095], [0.206, 0.005, 0.122], "#10151a");
+    for (const z of [0.055, 0.087, 0.119, 0.147]) {
+      for (const x of [sx + 0.088, sx + 0.13]) b.rod("matte", [x, 0.120, z], [x, 0.111, z], 0.010, "#666b70");
     }
-    b.box("gloss", [-0.55, 0.18, 0.05], [0.11, 0.13, 0.1], "#3f95b5");
-    if (o.robots) {
-      b.box("matte", [0, -0.09, 0.006], [0.2, 0.16, 0.006], "#f1f1ee");
-      b.box("gloss", [0, -0.09, 0.014], [0.07, 0.055, 0.004], "#1d6b45");
-      ghostArm(b, [-0.2, -0.07, 0], 1, "#d02a22");
-      ghostArm(b, [0.2, -0.07, 0], -1, "#18191b");
-    }
+    b.box("matte", [-0.55, 0.12, 0.049], [0.14, 0.135, 0.09], "#232b2e");
+    b.box("matte", [-0.619, 0.12, 0.053], [0.008, 0.123, 0.076], "#60adc5");
+    b.box("matte", [0.48, -0.15, 0.013], [0.28, 0.20, 0.018], "#b9babc");
+    b.box("gloss", [0.48, -0.022, 0.092], [0.28, 0.013, 0.168], "#202629", [-15, 0, 0]);
+    b.rod("matte", [0.12, -0.09, 0.011], [0.24, -0.15, 0.011], 0.007, "#b64330");
   });
-  const n = o.chairs ?? 0;
   const c = Math.cos(yaw * D),
     s = Math.sin(yaw * D);
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < o.chairs; i++) {
     const lx = (i ? 0.45 : -0.35) + (r() - 0.5) * 0.2,
       ly = -0.78 - r() * 0.25;
     labChair(b, [p[0] + c * lx - s * ly, p[1] + s * lx + c * ly, ZU], yaw + 180 + (r() - 0.5) * 70);
@@ -114,6 +106,7 @@ function elaboBench(b: Batch, p: V3, yaw: number, o: { fume?: boolean; scope?: b
 /** Desk with a monitor. Origin on the floor, user on -y. */
 function desk(b: Batch, p: V3, yaw: number, monitors = 1) {
   b.at(p, yaw, () => {
+    b.contact([0, 0, 0], 1.88, 1.16);
     b.box("matte", [0, 0, 0.73], [1.6, 0.8, 0.03], "#e6e6e2");
     for (const sx of [-1, 1]) for (const sy of [-1, 1]) b.box("matte", [sx * 0.74, sy * 0.34, 0.36], [0.05, 0.05, 0.72], "#77797c");
     for (let i = 0; i < monitors; i++) {
@@ -126,20 +119,63 @@ function desk(b: Batch, p: V3, yaw: number, monitors = 1) {
   });
 }
 
+/** First-floor team room, built from the bench-side and wide reference photos. */
+function teamRoom(b: Batch) {
+  const [x, y] = ANCHORS.teamroom.at;
+  b.at([x, y, ZU], 0, () => {
+    // Panelled partition with a glazed band above it.
+    for (const px of [-1.4, -0.37, 0.66, 1.69]) {
+      b.box("matte", [px, 1.02, 1.12], [1.01, 0.12, 2.24], "#d4d0c6");
+      b.box("gloss", [px, 1.02, 2.43], [0.98, 0.065, 0.35], "#617984");
+      b.box("metal", [px, 0.95, 1.7], [1.02, 0.03, 0.02], ALU);
+    }
+    b.box("metal", [1.94, 0.945, 1.07], [0.035, 0.035, 0.15], STEEL);
+
+    // The whiteboard and black display stand behind the robot table.
+    b.box("metal", [-1.23, 0.68, 1.22], [0.91, 0.065, 1.51], ALU);
+    b.box("matte", [-1.23, 0.641, 1.22], [0.86, 0.018, 1.46], "#f2f3ee");
+    b.box("matte", [-1.23, 0.601, 0.52], [0.78, 0.09, 0.025], "#f2f3ee");
+    for (const px of [-1.54, -0.92]) {
+      b.box("metal", [px, 0.68, 0.28], [0.035, 0.035, 0.55], ALU);
+      b.box("metal", [px, 0.67, 0.055], [0.045, 0.36, 0.04], ALU);
+    }
+    b.box("matte", [0.18, 0.84, 0.89], [1.36, 0.18, 1.73], "#dedfdb");
+    b.box("matte", [0.18, 0.71, 1.47], [1.60, 0.08, 0.93], "#222429");
+    b.box("gloss", [0.18, 0.665, 1.47], [1.54, 0.014, 0.865], "#101114");
+    b.box("matte", [0.18, 0.742, 0.87], [0.42, 0.02, 0.10], BLACK);
+
+    // Gathered grey curtains, rail and a second white work surface.
+    b.rod("metal", [-1.98, -1.75, 2.5], [-1.98, 0.8, 2.5], 0.017, ALU);
+    for (let i = 0; i < 13; i++) {
+      b.box("matte", [-1.98 + (i % 2) * 0.03, 0.69 - i * 0.065, 1.27], [0.125, 0.085, 2.44], i % 2 ? "#92918d" : "#aaa8a2");
+    }
+    b.rod("metal", [-2.0, -2.02, 1.03], [-2.0, -0.10, 1.03], 0.024, ALU);
+    desk(b, [1.27, -0.61, 0], 90, 0);
+    labChair(b, [1.46, -1.62, 0], 165);
+    labChair(b, [-1.03, -0.72, 0], 100);
+  });
+}
+
 /** Laser cutter (red / grey / black) with its exhaust pipe to the ceiling. Origin on the floor, front on -y. */
 function laser(b: Batch, p: V3, yaw: number, zCeil: number) {
   b.at(p, yaw, () => {
-    b.box("matte", [0, 0, 0.5], [1.35, 0.85, 0.82], "#3b3d41");
-    b.box("matte", [0, -0.43, 0.6], [1.35, 0.012, 0.3], "#b3232b");
-    b.box("matte", [0, 0, 0.93], [1.35, 0.85, 0.06], "#d5d6d2");
-    b.box("gloss", [-0.1, -0.03, 0.965], [1.0, 0.62, 0.012], "#161b20");
-    b.box("matte", [0.56, -0.2, 0.97], [0.18, 0.3, 0.02], "#2a2b2e");
-    for (const sx of [-1, 1]) b.box("matte", [sx * 0.6, 0, 0.045], [0.08, 0.7, 0.09], BLACK);
-    const h = zCeil - 0.5;
-    b.rod("metal", [0.45, 0.5, 0.6], [0.45, 0.5, h], 0.075, "#b9bcbf");
-    b.rod("metal", [0.45, 0.5, 0.6], [0.45, 0.38, 0.5], 0.075, "#b9bcbf");
-    for (let z = 0.8; z < h; z += 0.35) b.rod("metal", [0.45, 0.5, z], [0.45, 0.5, z + 0.03], 0.083, "#9a9da0");
-    b.box("matte", [0.45, 0.5, 1.75], [0.1, 0.2, 0.12], ORANGE);
+    b.contact([0, 0, 0], 1.82, 1.49);
+    b.box("matte", [0, 0.02, 0.56], [1.34, 1.02, 0.99], "#303337");
+    b.box("matte", [0, -0.512, 0.54], [1.17, 0.03, 0.46], "#a22731");
+    b.box("gloss", [0, -0.51, 0.855], [1.18, 0.025, 0.168], "#18252c");
+    b.box("gloss", [0, -0.042, 0.98], [1.20, 0.95, 0.039], "#192731", [7, 0, 0]);
+    b.box("matte", [0, -0.29, 0.987], [0.22, 0.05, 0.037], BLACK);
+    for (const sx of [-1, 1]) {
+      b.box("matte", [sx * 0.64, -0.51, 0.55], [0.115, 0.06, 0.99], "#e0ddd4");
+      b.box("matte", [sx * 0.64, 0, 1.065], [0.115, 1.05, 0.035], "#e0ddd4");
+      for (const y of [-0.45, 0.39]) b.rod("matte", [sx * 0.63 - 0.021, y, 0.055], [sx * 0.63 + 0.021, y, 0.055], 0.052, BLACK);
+    }
+    b.box("matte", [0.6, -0.262, 1.085], [0.13, 0.31, 0.016], STEEL);
+    b.box("matte", [0.635, -0.545, 0.81], [0.054, 0.002, 0.055], "#d6ac32");
+    b.rod("gloss", [0.6, -0.16, 1.092], [0.6, -0.16, 1.111], 0.016, "#bc211d");
+    b.rod("metal", [0.45, 0.57, 0.81], [0.45, 0.57, zCeil - 0.35], 0.081, ALU);
+    b.rod("metal", [0.45, 0.57, 0.81], [0.45, 0.42, 0.70], 0.081, ALU);
+    for (let z = 1.0; z < zCeil - 0.45; z += 0.21) b.rod("metal", [0.45, 0.57, z], [0.45, 0.57, z + 0.013], 0.084, "#a2a3a5");
   });
 }
 
@@ -198,15 +234,12 @@ function pendant(b: Batch, x: number, y: number, zShade: number) {
 function facadeX(b: Batch, x0: number, x1: number, y: number, bandOnly?: [number, number]) {
   const H = ZC - ZG;
   for (let x = x0; x <= x1 + 0.01; x += 2.75) b.box("matte", [x, y, ZG + H / 2], [0.36, 0.36, H], CONCRETE);
-  b.box("matte", [(x0 + x1) / 2, y, ZU - 0.25], [x1 - x0, 0.32, 0.75], CONCRETE);
   b.box("matte", [(x0 + x1) / 2, y, ZC - 0.2], [x1 - x0, 0.32, 0.4], CONCRETE);
-  b.box("matte", [(x0 + x1) / 2, y, ZG + 0.12], [x1 - x0, 0.3, 0.24], CONCRETE_D);
+  b.box("matte", [(x0 + x1) / 2, y, (ZG + EVENT_STAGE_Z) / 2], [x1 - x0, 0.3, EVENT_STAGE_Z - ZG], CONCRETE);
   if (bandOnly) b.box("matte", [(bandOnly[0] + bandOnly[1]) / 2, y, ZG + 0.75], [bandOnly[1] - bandOnly[0], 0.3, 1.5], CONCRETE);
-  for (let x = x0 + 1.375; x < x1; x += 2.75) {
-    b.box("metal", [x, y, (ZG + ZU - 0.6) / 2], [0.05, 0.08, ZU - 0.6 - ZG], "#d9dadb");
-    b.box("metal", [x, y, (ZU + 0.1 + ZC - 0.4) / 2], [0.05, 0.08, ZC - 0.5 - ZU], "#d9dadb");
-  }
-  for (const z of [ZG + 2.3, ZU + 0.95]) b.box("metal", [(x0 + x1) / 2, y, z], [x1 - x0, 0.07, 0.05], "#d9dadb");
+  for (let x = x0 + 1.375; x < x1; x += 2.75)
+    b.box("matte", [x, y, (EVENT_STAGE_Z + ZC - 0.4) / 2], [0.054, 0.08, ZC - 0.4 - EVENT_STAGE_Z], "#b3b6b9");
+  b.box("metal", [(x0 + x1) / 2, y, EVENT_STAGE_Z + 0.035], [x1 - x0, 0.075, 0.07], ALU);
 }
 function facadeY(b: Batch, y0: number, y1: number, x: number) {
   const H = ZC - ZG;
@@ -234,31 +267,134 @@ function railingY(b: Batch, y0: number, y1: number, x: number) {
 // ---------------------------------------------------------------------------------------------- positions shared with Venue.tsx
 export const BRICK_WINDOWS = [-9.9, -6.6, -3.3, 0, 3.3, 6.6, 9.9, 13.2]; // window centres on the brick wall (x)
 export const WIN = { w: 2.7, z0: ZU + 1.08, z1: ZU + 2.45 };
-export const DISPLAYS: { p: V3; variant: "title" | "track" }[] = [
-  { p: [8.2, -9.95, ZG], variant: "title" },
-  { p: [12.4, -9.95, ZG], variant: "track" },
-];
-export const BANNER: V3 = [10.35, -10.0, ZG];
-export const TIERS = [
-  { y0: -6.6, y1: -4.3, h: 0.36 },
-  { y0: -4.3, y1: Y_ERN, h: 0.72 },
-];
-export const TIER_X: [number, number] = [6.2, 15.8];
-export const ER_OPEN_Y = -6.6; // event room opens to the hall for y < this
+export const DISPLAYS: V3[] = [[9.55, -9.91, EVENT_STAGE_Z], [13.55, -9.91, EVENT_STAGE_Z]];
+export const BANNER: V3 = [X_ER + 0.1, -5.32, ZU];
+export const STREET_Z = EVENT_STAGE_Z - 0.06;
+export const STREET_FACADES_Y = Y_S - 13.4;
+export const DEMO_DECK_X = 2.2;
+export const DEMO_DECK_Y = -8.65;
+export const VESTIBULE_S = -5.1;
+const TIER_EDGE = [-8.0, -6.6, -5.28];
+const STAIRS = [[7.2, 8.28], [14.55, 15.63]];
+
+/** Separate strips leave space for the two stair flights recessed into the oak tiers. */
+export function eventDeck() {
+  const surfaces = [{ x0: X_ER, x1: X_E, y0: Y_S, y1: TIER_EDGE[0], z: EVENT_STAGE_Z }];
+  for (const [i, y0] of TIER_EDGE.entries()) {
+    const z = EVENT_STAGE_Z + (i + 1) * 0.2;
+    const afterSteps = y0 + 0.48;
+    surfaces.push({ x0: X_ER, x1: X_E, y0: afterSteps, y1: TIER_EDGE[i + 1] ?? Y_ERN, z });
+    const sides = [X_ER, ...STAIRS.flat(), X_E];
+    for (let j = 0; j < sides.length - 1; j += 2)
+      surfaces.push({ x0: sides[j], x1: sides[j + 1], y0, y1: afterSteps, z });
+    for (const [x0, x1] of STAIRS)
+      for (let j = 0; j < 2; j++)
+        surfaces.push({ x0, x1, y0: y0 + j * 0.24, y1: y0 + (j + 1) * 0.24, z: z - 0.2 + j * 0.1 });
+  }
+  return surfaces;
+}
+
+function eventPartition(b: Batch) {
+  const railZ = ZU + 2.28;
+  const glassBottom = EVENT_STAGE_Z + 0.40;
+  const glassTop = ZC - 0.37;
+  const yMid = (Y_S + VESTIBULE_S) / 2;
+  b.box("matte", [X_ER, yMid, (glassBottom + EVENT_STAGE_Z) / 2], [0.20, VESTIBULE_S - Y_S, glassBottom - EVENT_STAGE_Z], CONCRETE);
+  for (const y of [Y_S + 0.1, -9.00, -7.72, -6.43, VESTIBULE_S])
+    b.box("matte", [X_ER, y, (glassTop + glassBottom) / 2], [0.10, 0.07, glassTop - glassBottom], "#a9a7a1");
+  for (const z of [glassBottom, railZ, glassTop])
+    b.box("matte", [X_ER, yMid, z], [0.11, VESTIBULE_S - Y_S, 0.064], "#a9a7a1");
+
+  // Two glazed doors set open along the sides of the ribbed entrance mat.
+  for (const x of [VESTIBULE_X, X_ER]) {
+    for (const y of [VESTIBULE_S, Y_ERN])
+      b.box("matte", [x, y, ZU + 1.25], [0.09, 0.083, 2.5], "#777771");
+    b.box("matte", [x, VESTIBULE_Y, railZ], [0.09, Y_ERN - VESTIBULE_S, 0.08], "#777771");
+    const y = x === X_ER ? VESTIBULE_S + 0.072 : Y_ERN - 0.072;
+    const xx = x + (x === X_ER ? -0.34 : 0.34);
+    for (const z of [ZU + 0.077, ZU + 2.20])
+      b.box("matte", [xx, y, z], [0.68, 0.044, 0.065], "#777771");
+    for (const dx of [-0.32, 0.32])
+      b.box("matte", [xx + dx, y, ZU + 1.14], [0.048, 0.044, 2.12], "#777771");
+    b.rod("metal", [2 * xx - x - 0.07, y - 0.05, ZU + 1.02], [2 * xx - x + 0.07, y - 0.05, ZU + 1.02], 0.011, ALU);
+  }
+  b.box("matte", [X_ER + 0.02, -5.32, ZU + 1.48], [0.18, 0.43, 2.96], CONCRETE);
+  b.box("glow", [X_ER + 0.062, VESTIBULE_Y, ZU + 2.58], [0.026, 0.26, 0.1], "#4dc994");
+  b.box("matte", [X_ER + 0.31, -5.77, ZU + 0.32], [0.44, 0.63, 0.64], WHITE);
+  b.box("matte", [X_ER + 0.31, -5.77, ZU + 0.66], [0.44, 0.63, 0.064], WHITE, [0, -18, 0]);
+  for (const [i, c] of [BLACK, "#e5ba34", "#725a93"].entries())
+    b.box("matte", [X_ER + 0.38, -5.96 + 0.19 * i, ZU + 0.71], [0.13, 0.13, 0.026], c, [0, -18, 0]);
+}
+
+/** Framed orange demo cell and a yellow mesh trolley visible through the event glazing. */
+function demoCell(b: Batch) {
+  b.at([4.1, -7.68, ZU], 0, () => {
+    b.box("matte", [0, 0, 0.09], [1.1, 1.3, 0.18], "#333639");
+    for (const x of [-0.51, 0.51]) for (const y of [-0.60, 0.60]) {
+      b.box("metal", [x, y, 0.95], [0.065, 0.065, 1.72], ALU);
+      b.box("matte", [x, y, 0.22], [0.17, 0.15, 0.16], ORANGE);
+    }
+    b.box("matte", [0, 0, 1.79], [1.11, 1.3, 0.14], ORANGE);
+    b.box("gloss", [0.567, 0.10, 1.72], [0.024, 0.23, 0.133], "#202629");
+    b.box("metal", [0.03, 0, 0.58], [0.73, 1.04, 0.075], "#8d9091");
+  });
+  b.at([3.62, -5.65, ZU], 0, () => {
+    for (const y of [-0.34, 0.34]) b.box("matte", [0, y, 0.93], [0.045, 0.045, 1.86], "#daa921");
+    for (const z of [0.13, 1.83]) b.box("matte", [0, 0, z], [0.045, 0.72, 0.05], "#daa921");
+    b.box("matte", [0, 0, 0.10], [0.65, 0.76, 0.16], "#343537");
+    for (let z = 0.19; z < 1.82; z += 0.047) b.rod("metal", [0, -0.34, z], [0, 0.34, z], 0.003, "#484a48");
+    for (let y = -0.29; y < 0.33; y += 0.047) b.rod("metal", [0, y, 0.14], [0, y, 1.83], 0.003, "#484a48");
+  });
+}
+
+function street(b: Batch) {
+  const span = X_E - X_W + 36;
+  const x = (X_E + X_W) / 2;
+  b.box("matte", [x, Y_S - 6, STREET_Z - 0.092], [span, 15, 0.12], "#636568");
+  for (const [y, depth] of [[Y_S - 0.99, 2.0], [STREET_FACADES_Y + 0.98, 1.98]]) {
+    b.box("matte", [x, y, STREET_Z - 0.033], [span, depth, 0.066], "#b7b6ab");
+    for (let px = x - span / 2; px < x + span / 2; px += 0.55)
+      b.box("matte", [px, y, STREET_Z + 0.0004], [0.007, depth, 0.001], "#96968e");
+    for (const dy of [-0.48, 0.0, 0.48])
+      b.box("matte", [x, y + dy, STREET_Z + 0.0004], [span, 0.007, 0.001], "#96968e");
+  }
+  for (const dy of [5.08, 6.515, 8.29, 9.725]) {
+    b.box("matte", [x, Y_S - dy, STREET_Z - 0.03], [span, 0.08, 0.005], "#55595b");
+    b.box("metal", [x, Y_S - dy, STREET_Z - 0.025], [span, 0.018, 0.006], "#a3a4a4");
+  }
+  for (const [i, px] of [-14.7, -9.45, -4.25, 1.07, 6.92, 12.35, 18.52].entries()) {
+    const paint = ["#686c72", "#d9d9d6", "#373e44", "#527f9f", "#41464b", "#d8d9d8", "#9d9d98"][i];
+    b.at([px, Y_S - 3.25, STREET_Z - 0.028], 0, () => {
+      b.car(paint);
+      b.box("gloss", [-1.29, 0, 1.30], [0.87, 1.53, 0.047], paint, [0, -2, 0]);
+      b.box("gloss", [-0.60, 0, 1.34], [0.55, 1.56, 0.055], paint);
+      for (const s of [-1, 1]) {
+        b.box("gloss", [1.94, s * 0.76, 0.56], [0.24, 0.115, 0.105], "#e4e6d9");
+        b.box("gloss", [-2.05, s * 0.72, 0.59], [0.09, 0.19, 0.077], "#922a25");
+        b.box("matte", [-0.39, s * 0.747, 1.011], [0.07, 0.036, 0.47], "#2c3032");
+        for (const wx of [-1.25, 1.24]) {
+          b.rod("matte", [wx, s * 0.715, 0.30], [wx, s * 0.92, 0.30], 0.3, "#252629");
+          b.rod("metal", [wx, s * 0.922, 0.30], [wx, s * 0.937, 0.30], 0.19, ALU);
+        }
+      }
+    });
+  }
+}
 
 export function buildVenue(): Batch {
   const b = new Batch();
   const r = rng(42);
 
   // ============================== maker space (upper floor) ==============================
-  // bench row by the brick wall (the twin's own bench stands at x = 0) + a second row across the aisle
-  const rowA = [-8.8, -6.6, -4.4, -2.2, 2.2, 4.4, 6.6];
+  // Electronics benches line the brick wall. The lab twin's station occupies x = 0.
+  const rowA = [-8.75, -6.56, -4.37, -2.18, 2.18, 4.37];
   rowA.forEach((x, i) =>
-    elaboBench(b, [x, 0, 0], 0, { fume: i % 2 === 0, scope: true, robots: Math.abs(x) < 5, chairs: Math.abs(x) < 2.5 ? 1 : 2, seed: 10 + i }),
+    elaboBench(b, [x, 0, 0], 0, { fume: i % 2 === 0, chairs: i % 3 === 0 ? 1 : 2, seed: 10 + i }),
   );
-  [-7.7, -5.5, -3.3, 3.3, 5.5].forEach((x, i) =>
-    elaboBench(b, [x, -3.4, 0], 180, { fume: i % 2 === 1, scope: i !== 2, robots: Math.abs(x) < 4, chairs: 2, seed: 30 + i }),
-  );
+  labChair(b, [-0.57, -1.32, ZU], 124);
+  b.contact([0, 0, ZU], 2.0, 1.28);
+  b.rod("metal", [1.32, 0.39, ZU + 0.022], [1.32, 0.39, ZU + 0.59], 0.137, "#aaa9a1");
+  b.rod("matte", [1.32, 0.39, ZU + 0.59], [1.32, 0.39, ZU + 0.61], 0.135, BLACK);
 
   // brick wall: dark-framed windows, radiators
   for (const x of BRICK_WINDOWS) {
@@ -301,42 +437,47 @@ export function buildVenue(): Batch {
   b.box("matte", [(X_W + X_E) / 2, ty + 0.06, tz], [X_E - X_W - 0.6, 0.07, 0.025], "#2b2c2f");
 
   // aluminium columns with sockets / E-stop
-  for (const x of [-6.9, -1.4, 4.1, 9.6, 15.1]) {
-    b.box("metal", [x, -4.9, (ZU + ZC) / 2], [0.14, 0.14, ZC - ZU], ALU);
-    b.box("matte", [x, -4.975, ZU + 1.25], [0.09, 0.01, 0.3], "#e9e9e6");
-    b.box("matte", [x, -4.98, ZU + 1.55], [0.07, 0.02, 0.07], "#e2c21e");
-    b.rod("gloss", [x, -4.985, ZU + 1.55], [x, -5.0, ZU + 1.55], 0.022, "#c8251d");
+  for (const x of [-7.0, -3.2, 0.6]) {
+    b.box("metal", [x, -5.38, (ZU + ZC) / 2], [0.13, 0.13, ZC - ZU], ALU);
+    b.box("matte", [x, -5.31, ZU + 1.28], [0.10, 0.01, 0.68], "#e9e9e6");
+    for (const z of [1.10, 1.34, 1.57])
+      b.rod("matte", [x, -5.304, ZU + z], [x, -5.299, ZU + z], 0.025, "#b0b0aa");
+    b.box("matte", [x, -5.31, ZU + 0.88], [0.07, 0.02, 0.07], "#e2c21e");
+    b.rod("gloss", [x, -5.3, ZU + 0.88], [x, -5.278, ZU + 0.88], 0.022, "#c8251d");
   }
 
-  // laser cutters + desks along the mezzanine edge (gap around x = 0..2 for the camera flight)
-  laser(b, [-8.3, -5.75, ZU], 180, ZC - ZU);
-  desk(b, [-6.4, -5.7, ZU], 180, 2);
-  laser(b, [-3.9, -5.75, ZU], 180, ZC - ZU);
-  labChair(b, [-6.4, -4.9, ZU], 20);
-  desk(b, [3.6, -5.7, ZU], 180, 1);
-  labChair(b, [3.5, -4.9, ZU], -15);
-  // over the event room: window-side work places
-  laser(b, [7.4, -9.5, ZU], 180, ZC - ZU);
-  desk(b, [9.6, -9.5, ZU], 180, 2);
-  desk(b, [11.5, -9.5, ZU], 180, 1);
-  laser(b, [14.2, -9.5, ZU], 180, ZC - ZU);
-  labChair(b, [9.7, -8.7, ZU], 10);
-  labChair(b, [11.4, -8.6, ZU], -30);
-  desk(b, [8.2, -5.6, ZU], 0, 2);
-  desk(b, [8.2, -4.75, ZU], 180, 2);
-  desk(b, [12.2, -5.6, ZU], 0, 1);
-  desk(b, [12.2, -4.75, ZU], 180, 2);
-  labChair(b, [8.1, -6.4, ZU], 170);
-  labChair(b, [12.3, -3.95, ZU], 5);
+  // Cutter and computer pairs sit at the railing opposite the electronics benches.
+  for (const [i, x] of [-8.9, -5.1, -1.3].entries()) {
+    laser(b, [x, -5.76, ZU], 180, ZC - ZU);
+    desk(b, [x + 1.65, -5.4, ZU], 180, i === 1 ? 2 : 1);
+    labChair(b, [x + 1.65, -4.53, ZU], (i - 1) * 18);
+  }
+  // Tall metal storage and a tool cart close the aisle at the west wall.
+  for (const y of [-3.82, -2.91, -2.0]) {
+    b.box("matte", [-10.62, y, ZU + 0.97], [0.59, 0.88, 1.91], "#c8cac5");
+    b.box("matte", [-10.316, y, ZU + 1.0], [0.027, 0.84, 1.77], "#e1e2dd");
+    b.box("metal", [-10.293, y + 0.31, ZU + 1.01], [0.029, 0.042, 0.15], "#737679");
+    b.box("matte", [-10.3, y - 0.24, ZU + 1.66], [0.004, 0.16, 0.07], "#d3d0c3");
+  }
+  b.box("matte", [-10.35, -0.94, ZU + 0.34], [0.56, 0.58, 0.56], "#395265");
+  b.box("matte", [-10.35, -0.94, ZU + 0.635], [0.60, 0.62, 0.032], BLACK);
+  for (let z = 0.18; z < 0.62; z += 0.108) {
+    b.box("matte", [-10.065, -0.94, ZU + z], [0.025, 0.53, 0.09], "#54738a");
+    b.box("metal", [-10.041, -0.94, ZU + z + 0.024], [0.025, 0.37, 0.013], ALU);
+  }
+  demoCell(b);
+  teamRoom(b);
   // printer farm on heavy-duty shelving by the wall
   printerRack(b, [10.6, 0.3, ZU], 0);
   printerRack(b, [13.6, 0.3, ZU], 0);
 
   // mezzanine: slab edge, railing
-  b.box("matte", [(X_W + X_ER) / 2, Y_EDGE + 0.12, ZU - 0.19], [X_ER - X_W, 0.24, 0.38], "#b5b6b4");
-  b.box("matte", [X_ER - 0.12, (Y_S + Y_EDGE) / 2, ZU - 0.19], [0.24, Y_EDGE - Y_S, 0.38], "#b5b6b4");
-  railingX(b, X_W + 0.2, X_ER - 0.05, Y_EDGE + 0.06);
-  railingY(b, Y_S + 0.25, Y_EDGE + 0.06, X_ER - 0.06);
+  b.box("matte", [(X_W + DEMO_DECK_X) / 2, Y_EDGE + 0.12, ZU - 0.19], [DEMO_DECK_X - X_W, 0.24, 0.38], "#b5b6b4");
+  b.box("matte", [(DEMO_DECK_X + X_ER) / 2, DEMO_DECK_Y + 0.12, ZU - 0.19], [X_ER - DEMO_DECK_X, 0.24, 0.38], "#b5b6b4");
+  b.box("matte", [DEMO_DECK_X + 0.12, (Y_EDGE + DEMO_DECK_Y) / 2, ZU - 0.19], [0.24, Y_EDGE - DEMO_DECK_Y, 0.38], "#b5b6b4");
+  railingX(b, X_W + 0.2, DEMO_DECK_X + 0.06, Y_EDGE + 0.06);
+  railingX(b, DEMO_DECK_X + 0.06, X_ER - 0.05, DEMO_DECK_Y + 0.06);
+  railingY(b, DEMO_DECK_Y + 0.06, Y_EDGE + 0.06, DEMO_DECK_X + 0.06);
 
   // ============================== facades ==============================
   facadeX(b, X_W, X_E, Y_S, [X_W, X_W + 2.6]);
@@ -372,45 +513,39 @@ export function buildVenue(): Batch {
   ];
   for (const [y0, z0, y1, z1] of art) b.bar("matte", [X_W + 0.04, y0, z0], [X_W + 0.04, y1, z1], 0.035, "#17181a");
 
-  // ============================== event room (ground floor) ==============================
-  for (const t of TIERS) {
-    b.box("matte", [(TIER_X[0] + TIER_X[1]) / 2, (t.y0 + t.y1) / 2, ZG + t.h / 2 - 0.012], [TIER_X[1] - TIER_X[0], t.y1 - t.y0, t.h - 0.02], OAK);
-    b.box("matte", [11, t.y0 - 0.16, ZG + t.h - 0.27], [1.4, 0.32, 0.18], OAK); // intermediate step
-    b.box("matte", [(TIER_X[0] + TIER_X[1]) / 2, t.y0 - 0.004, ZG + t.h - 0.03], [TIER_X[1] - TIER_X[0], 0.01, 0.03], "#3a3a3a");
-  }
-  const chairCols = ["#aac6d0", "#7f858a", "#ecebe6", "#aac6d0", "#c9d6da"];
-  const rows: [number, number][] = [
-    [-7.15, 0],
-    [-6.0, 0.36],
-    [-5.0, 0.36],
-    [-3.75, 0.72],
-    [-2.85, 0.72],
-  ];
-  for (const [y, h] of rows)
-    for (let x = 6.75; x <= 15.3; x += 0.62) {
-      if (Math.abs(x - 11) < 0.55) continue;
-      if (h === 0 && x < 10.3) continue; // front row makes room for the hackathon rig (anchor "eventroom")
-      shellChair(b, [x, y + (r() - 0.5) * 0.06, ZG + h], (r() - 0.5) * 10, chairCols[Math.floor(r() * chairCols.length)]);
+  // ============================== stepped event room ==============================
+  for (const { x0, x1, y0, y1, z } of eventDeck()) {
+    b.box("matte", [(x0 + x1) / 2, (y0 + y1) / 2, (EVENT_STAGE_Z + z) / 2 - 0.08], [x1 - x0, y1 - y0, z - EVENT_STAGE_Z + 0.158], OAK);
+    if (z > EVENT_STAGE_Z && y1 - y0 <= 0.49) {
+      for (const inset of [0.03, 0.071])
+        b.box("matte", [(x0 + x1) / 2, y0 + inset, z + 0.0003], [x1 - x0 - 0.018, 0.014, 0.001], "#514338");
     }
-  for (const d of DISPLAYS) displayCart(b, d.p, 180);
-  // lectern
-  b.box("matte", [14.7, -9.0, ZG + 0.52], [0.62, 0.5, 1.04], "#f0f0ec");
-  b.box("matte", [14.7, -8.98, ZG + 1.07], [0.7, 0.56, 0.05], "#f6f6f2", [8, 0, 0]);
-  b.box("gloss", [14.6, -8.95, ZG + 1.16], [0.26, 0.02, 0.17], "#15171a", [-25, 0, 0]);
-  // roll-up banner foot
-  b.box("metal", [BANNER[0], BANNER[1], ZG + 0.03], [0.9, 0.18, 0.05], "#9b9da0");
-  // ceiling beams + LED lines
-  for (let x = X_ER + 0.75; x < X_E; x += 1.5) b.box("matte", [x, (Y_S + Y_ERN) / 2, ZCE - 0.16], [0.22, Y_ERN - Y_S, 0.32], CONCRETE_D);
-  for (const y of [-3.2, -5.2, -7.2, -9.2])
-    for (let x = X_ER + 1.5; x < X_E - 0.5; x += 1.5) b.box("glow", [x, y, ZCE - 0.03], [1.05, 0.05, 0.025], "#fffaf0");
-  // header above the opening to the hall + wall end
-  b.box("matte", [X_ER, (Y_S + ER_OPEN_Y) / 2, ZCE - 0.25], [0.3, ER_OPEN_Y - Y_S, 0.5], CONCRETE);
-  b.box("matte", [X_ER, ER_OPEN_Y + 0.15, (ZG + ZCE) / 2], [0.32, 0.3, ZCE - ZG], CONCRETE);
-  // north wall: panel seams + doors
-  for (let x = X_ER + 1.2; x < X_E; x += 1.2) b.box("matte", [x, Y_ERN - 0.006, (ZG + ZCE) / 2], [0.012, 0.01, ZCE - ZG], "#bdbcb7");
-  for (const x of [6.0, 16.2]) b.box("matte", [x, Y_ERN - 0.012, ZG + 1.1], [1.0, 0.02, 2.2], "#55585c");
-  b.box("glow", [16.2, Y_ERN - 0.03, ZG + 2.35], [0.3, 0.02, 0.14], "#2fd06a");
-  // radiators at the glass
-  for (let x = X_ER + 0.5; x < X_E - 2.5; x += 2.75) b.box("metal", [x + 1.375, Y_S + 0.22, ZG + 0.2], [1.8, 0.1, 0.16], "#3a3c3f");
+  }
+  const chairCols = ["#abbcb8", "#817d71", "#ded9cb", "#c9beb0", "#9dadae"];
+  for (const [y, h] of [[-8.47, 0], [-7.22, 0.2], [-5.84, 0.4], [-4.94, 0.6]]) {
+    for (let x = 6.25; x < 16.5; x += 0.56) {
+      if (STAIRS.some(([x0, x1]) => x > x0 - 0.23 && x < x1 + 0.23)) continue;
+      shellChair(b, [x, y + (r() - 0.5) * 0.05, EVENT_STAGE_Z + h], (r() - 0.5) * 8, chairCols[Math.floor(r() * chairCols.length)]);
+    }
+  }
+  for (const p of DISPLAYS) displayCart(b, p, 180);
+  b.at([6.56, -9.39, EVENT_STAGE_Z], 0, () => {
+    b.box("matte", [0, 0, 0.44], [0.52, 0.43, 0.88], WHITE);
+    b.box("matte", [0, 0, 0.95], [0.69, 0.49, 0.095], WHITE, [7, 0, 0]);
+    b.box("gloss", [0.04, 0, 1.02], [0.27, 0.18, 0.016], "#16181b", [7, 0, 0]);
+  });
+  eventPartition(b);
+  street(b);
+  for (const x of [5.82, 16.02]) {
+    b.box("matte", [x, Y_ERN - 0.031, ZU + 1.11], [1.05, 0.06, 2.22], "#777771");
+    b.box("matte", [x, Y_ERN - 0.065, ZU + 1.11], [0.94, 0.015, 2.15], "#9e9e97");
+    b.rod("metal", [x + 0.32, Y_ERN - 0.08, ZU + 1.04], [x + 0.42, Y_ERN - 0.08, ZU + 1.04], 0.011, ALU);
+  }
+  for (let x = 6.62; x < 15.4; x += 1.06) {
+    b.box("matte", [x, Y_ERN - 0.007, ZU + 1.65], [0.006, 0.01, 3.3], "#b9b8b0");
+    b.box("metal", [x - 0.09, Y_ERN - 0.025, ZU + 1.0], [0.062, 0.043, 0.013], ALU);
+  }
+  for (let x = 6.2; x < X_E - 1; x += 2.75)
+    b.rod("matte", [x - 0.91, Y_S + 0.27, EVENT_STAGE_Z + 0.13], [x + 0.91, Y_S + 0.27, EVENT_STAGE_Z + 0.13], 0.069, "#484a48");
   return b;
 }

@@ -1,6 +1,6 @@
 "use client";
 // Manual control: jog joints / Cartesian, click-to-probe on the PCB, sim pads, instruments, camera snapshots.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { captureCamera } from "@/lib/cameras";
 import { locatePcb } from "@/lib/executor";
 import { KIND_HEIGHT_MM, type TargetKind } from "@/lib/plan";
@@ -58,6 +58,35 @@ function Cartesian({ arm }: { arm: ArmName }) {
     act(`${arm} move ${[dx, dy, dz].map((v) => v * step).join("/")} mm`, () =>
       skill("move_relative", { arm, dx: (dx * step) / 1000, dy: (dy * step) / 1000, dz: (dz * step) / 1000 }),
     );
+  // keyboard jog: ←/→ = X, ↑/↓ = Y, Shift+↑/↓ or PgUp/PgDn = Z. One move at a time (held keys don't queue up).
+  const mvRef = useRef(mv);
+  mvRef.current = mv;
+  useEffect(() => {
+    let inFlight = false;
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (t?.isContentEditable || t?.closest("input, textarea, select, [role=dialog]")) return;
+      const z = e.shiftKey || e.key.startsWith("Page");
+      const d: Record<string, [number, number, number]> = {
+        ArrowLeft: [-1, 0, 0],
+        ArrowRight: [1, 0, 0],
+        ArrowUp: z ? [0, 0, 1] : [0, 1, 0],
+        ArrowDown: z ? [0, 0, -1] : [0, -1, 0],
+        PageUp: [0, 0, 1],
+        PageDown: [0, 0, -1],
+      };
+      const v = d[e.key];
+      if (!v) return;
+      e.preventDefault();
+      const st = useBench.getState();
+      if (inFlight || st.running || st.state?.arms[arm]?.moving) return;
+      inFlight = true;
+      void mvRef.current(...v).finally(() => (inFlight = false));
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [arm]);
   return (
     <Section label="Tool (world)" right={<Segmented value={String(step)} options={[1, 5, 10, 30].map((v) => ({ v: String(v), label: `${v}mm` }))} onChange={(v) => setStep(+v)} />}>
       {a && (
@@ -69,6 +98,11 @@ function Cartesian({ arm }: { arm: ArmName }) {
           {a.contact.touching && <span className="text-green"> · on {a.contact.pad ?? a.contact.geom}</span>}
         </div>
       )}
+      <p className="text-[11px] text-grey mt-0 mb-2">
+        Or drag the gizmo at either probe tip in the 3D view: <span className="text-red">X</span>/<span className="text-green">Y</span>/<span style={{ color: "#4ea4ff" }}>Z</span> arrow = move along that axis, <span className="text-yellow">yellow ring</span> = move flat (hold <kbd className="text-yellow">Shift</kbd> = height), <kbd className="text-yellow">Esc</kbd> = cancel.
+        Keys: <kbd className="text-yellow">←/→</kbd> X, <kbd className="text-yellow">↑/↓</kbd> Y, <kbd className="text-yellow">Shift+↑/↓</kbd> Z (one step each).
+        <kbd className="text-yellow">Alt+click</kbd> (or Ctrl+click) on the fixture moves the PCB there (sim).
+      </p>
       <div className="grid grid-cols-3 gap-1 w-[240px]">
         <span />
         <Btn size="sm" onClick={() => mv(0, 1, 0)}>
@@ -269,8 +303,8 @@ export function ManualPanel() {
   const [arm, setArm] = useState<ArmName>("leader");
   return (
     <div>
-      <Title sub="Every action is planned collision-free (self, other arm, bench, PCB keep-out) and time-optimal (ruckig).">
-        Manual
+      <Title sub="Jog either arm, place a probe and read the instruments directly.">
+        <span className="text-yellow">Manual</span>
       </Title>
       <div className="mb-5">
         <Segmented

@@ -30,171 +30,48 @@ function tex(w: number, h: number, draw: (c: CanvasRenderingContext2D, title: st
   return t;
 }
 
-/** Street seen through the glass: sky, a row of old-town facades, parked cars. */
-export function streetTexture(seed = 7) {
-  return tex(2048, 640, (c) => {
-    const W = 2048,
-      H = 640,
-      r = rng(seed);
-    const sky = c.createLinearGradient(0, 0, 0, H);
-    sky.addColorStop(0, "#dfe7ec");
-    sky.addColorStop(0.6, "#f3f4f2");
-    c.fillStyle = sky;
-    c.fillRect(0, 0, W, H);
-    const ground = 470;
-    const cols = ["#e9dccf", "#dcc9c3", "#f0eadf", "#cdbca9", "#e6d2cb", "#d6d2c8", "#e8c9b0"];
-    let x = -20;
-    while (x < W) {
-      const bw = 190 + r() * 170;
-      const bh = 300 + r() * 110;
-      const top = ground - bh;
-      c.fillStyle = cols[Math.floor(r() * cols.length)];
-      c.fillRect(x, top, bw, bh);
-      // roof
-      c.fillStyle = "#6f5f58";
-      c.fillRect(x - 4, top - 14, bw + 8, 16);
-      // cornices
-      c.fillStyle = "rgba(0,0,0,0.08)";
-      const floors = 4;
-      const fh = (bh - 90) / floors;
-      for (let f = 0; f < floors; f++) c.fillRect(x, top + 10 + f * fh + fh - 6, bw, 4);
-      // windows
-      const n = Math.max(3, Math.round(bw / 55));
-      for (let f = 0; f < floors; f++)
-        for (let i = 0; i < n; i++) {
-          const wx = x + 14 + (i * (bw - 28)) / n + 6;
-          const wy = top + 22 + f * fh;
-          c.fillStyle = "#f7f5ee";
-          c.fillRect(wx - 3, wy - 3, 30, fh - 22);
-          c.fillStyle = r() < 0.15 ? "#c9b98a" : "#4b5a66";
-          c.fillRect(wx, wy, 24, fh - 28);
-          c.fillStyle = "rgba(255,255,255,0.25)";
-          c.fillRect(wx, wy, 11, (fh - 28) / 2);
-        }
-      // ground floor: shop fronts
-      c.fillStyle = r() < 0.5 ? "#8b8f8a" : "#b9a892";
-      c.fillRect(x, ground - 86, bw, 86);
-      c.fillStyle = "#2d353c";
-      for (let i = 0; i < 3; i++) c.fillRect(x + 12 + (i * (bw - 24)) / 3, ground - 72, (bw - 24) / 3 - 10, 62);
-      if (r() < 0.45) {
-        c.fillStyle = ["#c33a32", "#2a4e9a", "#e8b923"][Math.floor(r() * 3)];
-        c.fillRect(x + 18, ground - 84, bw * 0.45, 12);
-      }
-      x += bw + 2;
-    }
-    // pavement + street
-    c.fillStyle = "#c7c5bf";
-    c.fillRect(0, ground, W, 40);
-    c.fillStyle = "#63666a";
-    c.fillRect(0, ground + 40, W, H - ground - 40);
-    c.fillStyle = "#8a8d90";
-    c.fillRect(0, ground + 108, W, 4);
-    // bare trees
-    c.strokeStyle = "#4d443c";
-    for (let i = 0; i < 7; i++) {
-      const tx = 120 + i * 300 + r() * 80;
-      c.lineWidth = 7;
-      c.beginPath();
-      c.moveTo(tx, ground + 30);
-      c.lineTo(tx, ground - 120);
-      c.stroke();
-      c.lineWidth = 2;
-      for (let k = 0; k < 16; k++) {
-        const a = -Math.PI / 2 + (r() - 0.5) * 2.2;
-        const l = 50 + r() * 80;
-        const sy = ground - 60 - r() * 60;
-        c.beginPath();
-        c.moveTo(tx, sy);
-        c.lineTo(tx + Math.cos(a) * l, sy + Math.sin(a) * l);
-        c.stroke();
-      }
-    }
-    // parked cars
-    const carCols = ["#f1f1ef", "#1f2226", "#9aa0a6", "#f1f1ef", "#3b4a5c", "#b9bcc0"];
-    let cx = 30;
-    while (cx < W - 200) {
-      const cw = 200 + r() * 50;
-      const cy = ground + 10;
-      c.fillStyle = carCols[Math.floor(r() * carCols.length)];
-      c.beginPath();
-      c.roundRect(cx, cy, cw, 52, 14);
-      c.fill();
-      c.beginPath();
-      c.roundRect(cx + cw * 0.18, cy - 34, cw * 0.56, 44, 16);
-      c.fill();
-      c.fillStyle = "#27313a";
-      c.beginPath();
-      c.roundRect(cx + cw * 0.22, cy - 28, cw * 0.48, 26, 8);
-      c.fill();
-      c.fillStyle = "#151515";
-      for (const k of [0.2, 0.8]) {
-        c.beginPath();
-        c.arc(cx + cw * k, cy + 54, 17, 0, Math.PI * 2);
-        c.fill();
-      }
-      cx += cw + 40 + r() * 160;
-    }
-    // overhead tram wires
-    c.strokeStyle = "rgba(40,40,40,0.5)";
-    c.lineWidth = 1.5;
-    for (const y0 of [250, 268]) {
-      c.beginPath();
-      c.moveTo(0, y0);
-      c.lineTo(W, y0 + 14);
-      c.stroke();
-    }
-  });
-}
-
-/** Yellow roll-up banner. */
+/** Yellow graphic panel on the column at the workshop entrance. */
 export function bannerTexture() {
-  return tex(340, 800, (c, title) => {
-    c.fillStyle = "#ffe52a";
-    c.fillRect(0, 0, 340, 800);
-    c.fillStyle = "#111";
-    c.font = `400 64px ${title}`;
-    c.textBaseline = "top";
-    ["SPACE", "TO", "EXPLORE", "YOUR", "NEXT", "IDEA"].forEach((w, i) => c.fillText(w, 34, 190 + i * 62));
-    c.fillRect(34, 110, 90, 12);
-    c.font = `400 30px ${title}`;
-    c.fillText("MAKER SPACE", 34, 690);
+  return tex(160, 1024, (c) => {
+    c.fillStyle = "#e7bb10";
+    c.fillRect(0, 0, 160, 1024);
+    c.fillStyle = "#ebe8df";
+    c.fillRect(0, 0, 160, 345);
+    c.fillStyle = "#292723";
+    c.fillRect(0, 0, 160, 203);
+    c.textAlign = "center";
+    c.fillStyle = "#f4f1e8";
+    c.font = "bold 26px sans-serif";
+    c.fillText("MAKER", 80, 102);
+    c.fillText("SPACE", 80, 134);
+    c.fillStyle = "#514a33";
+    for (let i = 0; i < 7; i++) c.fillRect(15, 226 + i * 12, 118 - (i % 3) * 13, 3);
+    c.fillStyle = "#eae8df";
+    c.fillRect(51, 429, 58, 65);
+    c.fillStyle = "#263b54";
+    c.fillRect(66, 445, 27, 30);
   });
 }
 
-/** Slide on the event room displays (our own pixel look). */
-export function slideTexture(variant: "title" | "track") {
-  return tex(1024, 576, (c, title, mono) => {
-    const W = 1024,
-      H = 576;
-    const dark = variant === "title";
-    c.fillStyle = dark ? "#0e0e0e" : "#fff066";
-    c.fillRect(0, 0, W, H);
-    c.fillStyle = dark ? "#fff066" : "#0e0e0e";
-    // pixel corner blocks
-    for (const [x, y] of [
-      [0, 0],
-      [W - 48, 0],
-      [0, H - 48],
-      [W - 48, H - 48],
-    ])
-      c.fillRect(x, y, 48, 48);
-    c.textBaseline = "alphabetic";
-    if (dark) {
-      c.font = `400 150px ${title}`;
-      c.fillText("HARD", 90, 250);
-      c.fillStyle = "#f6f5ee";
-      c.fillText("CODERS", 90, 380);
-      c.font = `400 34px ${mono}`;
-      c.fillStyle = "#8f8e86";
-      c.fillText("CLOSING THE LOOP: CODE - VERIFY - FIX", 94, 460);
-    } else {
-      c.font = `400 170px ${title}`;
-      c.fillText("PHYSICAL", 80, 270);
-      c.fillText("AI", 80, 420);
-      c.font = `400 34px ${mono}`;
-      c.fillText("HACKATHON TRACK", 86, 490);
+/** Narrow rubber strips with a dull aluminium channel between each strip. */
+export function entranceMatTexture() {
+  const t = tex(192, 192, (c) => {
+    const random = rng(33);
+    c.fillStyle = "#4e4c47";
+    c.fillRect(0, 0, 192, 192);
+    for (let y = 0; y < 192; y += 6) {
+      c.fillStyle = "#323332";
+      c.fillRect(0, y, 192, 4);
+      c.fillStyle = "#77746b";
+      c.fillRect(0, y + 4, 192, 1);
+    }
+    for (let i = 0; i < 900; i++) {
+      c.fillStyle = random() > 0.5 ? "#ffffff0e" : "#00000018";
+      c.fillRect(random() * 192, random() * 192, 1 + random() * 2, 1);
     }
   });
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
 }
 
 /** Steel-mesh railing infill (alpha). */

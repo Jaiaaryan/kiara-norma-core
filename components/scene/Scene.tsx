@@ -1,5 +1,5 @@
 "use client";
-import { Environment, OrbitControls, PerformanceMonitor } from "@react-three/drei";
+import { Environment, OrbitControls } from "@react-three/drei";
 import { Canvas, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping } from "@react-three/postprocessing";
 import { ToneMappingMode } from "postprocessing";
@@ -9,6 +9,7 @@ import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { PresentationCamera } from "@/components/presentation/PresentationCamera";
 import { usePresentation } from "@/lib/presentation";
 import { useBench, useSettings } from "@/lib/store";
+import { attachCursor, setGestureCursor } from "@/lib/cursor";
 import { registerControls, VIEW_PRESETS } from "@/lib/view";
 import { Bench } from "./Bench";
 import { BoardOnFixture } from "./Board";
@@ -17,6 +18,7 @@ import { CameraRigs } from "./CameraRigs";
 import { Instruments } from "./Instruments";
 import { Overlays } from "./Overlays";
 import { Robots } from "./Robots";
+import { TcpDrag } from "./TcpDrag";
 import { Venue } from "./venue/Venue";
 
 /** Everything below lives in MuJoCo coordinates (z up); this group maps them to three (y up). */
@@ -47,22 +49,60 @@ function Controls() {
   );
 }
 
+/** Canvas cursor: grab (idle) → grabbing while orbiting, move while panning (right / Shift+left / middle). */
+function CursorManager() {
+  const { gl } = useThree();
+  const presenting = usePresentation((s) => s.active);
+  useEffect(() => {
+    const el = gl.domElement;
+    attachCursor(el);
+    if (presenting) {
+      el.style.cursor = "default";
+      return () => attachCursor(null);
+    }
+    const down = (e: PointerEvent) => {
+      const pan = e.button === 2 || e.button === 1 || (e.button === 0 && (e.shiftKey || e.ctrlKey || e.metaKey));
+      setGestureCursor(pan ? "move" : "grabbing");
+    };
+    const up = () => setGestureCursor(null);
+    let wheelT = 0;
+    const wheel = (e: WheelEvent) => {
+      setGestureCursor(e.deltaY < 0 ? "zoom-in" : "zoom-out");
+      clearTimeout(wheelT);
+      wheelT = window.setTimeout(() => setGestureCursor(null), 250);
+    };
+    el.addEventListener("pointerdown", down);
+    el.addEventListener("wheel", wheel, { passive: true });
+    window.addEventListener("pointerup", up);
+    window.addEventListener("blur", up);
+    return () => {
+      el.removeEventListener("pointerdown", down);
+      el.removeEventListener("wheel", wheel);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("blur", up);
+      clearTimeout(wheelT);
+      attachCursor(null);
+    };
+  }, [gl, presenting]);
+  return null;
+}
+
 function Effects() {
   const quality = useSettings((s) => s.quality);
   if (quality === "low") return null;
   if (quality === "medium")
     return (
       <EffectComposer multisampling={0} enableNormalPass={false}>
-        <Bloom mipmapBlur luminanceThreshold={1.0} intensity={0.35} />
-        <ToneMapping mode={ToneMappingMode.AGX} />
+        <Bloom mipmapBlur luminanceThreshold={1.3} intensity={0.15} />
+        <ToneMapping mode={ToneMappingMode.NEUTRAL} />
         <SMAA />
       </EffectComposer>
     );
   return (
     <EffectComposer multisampling={0} enableNormalPass={false}>
       <N8AO halfRes aoRadius={0.06} distanceFalloff={0.6} intensity={2.2} quality="medium" />
-      <Bloom mipmapBlur luminanceThreshold={1.0} intensity={0.35} />
-      <ToneMapping mode={ToneMappingMode.AGX} />
+      <Bloom mipmapBlur luminanceThreshold={1.3} intensity={0.15} />
+      <ToneMapping mode={ToneMappingMode.NEUTRAL} />
       <SMAA />
     </EffectComposer>
   );
@@ -79,27 +119,29 @@ function RendererSetup() {
   return null;
 }
 
-export default function Scene() {
+export default function Scene({ paused = false }: { paused?: boolean }) {
   const scene = useBench((s) => s.scene);
   const sceneVersion = useBench((s) => s.sceneVersion);
   const quality = useSettings((s) => s.quality);
   return (
     <Canvas
+      frameloop={paused ? "never" : "always"}
       shadows
-      dpr={quality === "low" ? 1 : [1, 1.75]}
+      dpr={quality === "low" ? 1 : [1, quality === "medium" ? 1.5 : 1.75]}
       camera={{ position: VIEW_PRESETS.iso.pos, fov: 38, near: 0.01, far: 90 }}
       gl={{ antialias: quality === "low", powerPreference: "high-performance", preserveDrawingBuffer: false }}
-      onCreated={({ gl, camera }) => {
-        gl.toneMapping = THREE.AgXToneMapping;
+      onCreated={({ gl, camera, raycaster }) => {
+        gl.toneMapping = THREE.NeutralToneMapping; // AgX looked washed out / hazy
         camera.layers.enable(1);
+        raycaster.layers.enable(1); // overlay handles (TCP drag) live on layer 1
       }}
       style={{ position: "absolute", inset: 0 }}
     >
       <RendererSetup />
-      <PerformanceMonitor />
+      <CursorManager />
       <color attach="background" args={["#0d0d0c"]} />
       <Suspense fallback={null}>
-        <Environment files="/hdri/university_workshop_2k.hdr" environmentIntensity={0.55} />
+        <Environment files="/hdri/university_workshop_2k.hdr" environmentIntensity={0.4} />
       </Suspense>
       <MujocoRoot>
         <Suspense fallback={null}>
@@ -112,6 +154,7 @@ export default function Scene() {
               <Robots scene={scene} />
               <Cables scene={scene} />
               <Overlays scene={scene} />
+              <TcpDrag scene={scene} />
               <CameraRigs scene={scene} />
             </group>
           )}

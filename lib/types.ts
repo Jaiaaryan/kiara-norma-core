@@ -28,6 +28,9 @@ export interface CableMeta {
   color: string;
   static?: boolean;
   points?: Vec3[]; // static cables: world polyline
+  clip_points?: Vec3[]; // probe leads: where a cable clip pins the lead to the bench
+  clip_yaw?: number[]; // cable direction at each clip (rad, world z)
+  total_length?: number;
   bodies: string[];
   body_ids: number[];
   anchor: Vec3;
@@ -88,6 +91,8 @@ export interface CameraMeta {
   mount?: { arm: string; body: string; pos: Vec3; look_at: Vec3; up: Vec3 };
   fovy_deg: number;
   resolution: Vec2;
+  real?: { url: string; hz?: number; search_mm?: number[] }; // real camera served by the sim server (/api/topcam/*)
+  calibrated?: boolean; // pose/FOV measured by the top-camera calibration
 }
 
 export interface BoardComponent {
@@ -122,6 +127,7 @@ export interface BoardDut {
 }
 
 export interface BoardMeta {
+  nudged?: boolean;
   id: string;
   name: string;
   size: Vec2; // mm
@@ -134,7 +140,7 @@ export interface BoardMeta {
   silkscreen: { text: string; pos: Vec2; size: number; rot: number }[];
   nets: Record<string, Signal>;
   ground_pad: string;
-  stack_below?: number; // mm from the board bottom to the lowest face of the stack underneath (Pi under a HAT)
+  stack_below?: number; // mm from the board bottom to the lowest face of the stack underneath (Pi Zero + printed holder under a HAT)
   jumpers?: { from: string; to: string; color: string; note?: string }[]; // wire links between pads (visual)
   dut?: BoardDut | null;
   pose: { pos: Vec3; yaw_deg: number };
@@ -148,9 +154,10 @@ export interface FixtureMeta {
   standoff: number;
   marker_size: number;
   marker_ids: number[];
-  markers: { id: number; center: Vec2; size: number }[];
+  markers: { id: number; center: Vec2; size: number; rot_deg?: number; inferred?: boolean }[];
   style?: "plate" | "baseboard"; // baseboard: white chipboard with taped A4 marker sheets (hackathon rig)
   sheets?: { center: Vec2; size: Vec2 }[]; // printed pages under the markers (visual)
+  checker?: { center: Vec2; squares: [number, number]; square: number; rot_deg?: number }; // desk calibration checkerboard (visual)
   work_size?: Vec2; // area around the centre that is rectified for the AI (default: whole plate)
   top_z: number;
 }
@@ -196,7 +203,7 @@ export interface SceneMeta {
   board: BoardMeta;
   cameras: Record<string, CameraMeta>;
   wiring: WiringMeta | null; // null: probe leads go straight into the DMM (no scope adapter)
-  gripper: { axis_x: number; tip_y: number; carrier_d: number; compliance: Record<string, number>; style?: "printed" | "stock" };
+  gripper: { axis_x: number; tip_y: number; carrier_d: number; compliance: Record<string, number>; style?: "printed" | "stock" | "holder" };
   sim: { timestep: number; stream_hz: number; state_hz: number };
   motion: Record<string, number | number[]>;
   bodies: { id: number; name: string; parent: number }[];
@@ -275,6 +282,7 @@ export interface SimState {
   collisions: { arm: string; a: string; b: string; depth: number }[];
   bench?: string; // bench profile id
   board: { id: string; pose: { pos: Vec3; yaw_deg: number } };
+  camera_source?: "twin" | "real"; // overview camera: rendered twin, or the real top camera driving the twin
   keepout: { center: Vec3; size: Vec3; yaw_deg: number } | null;
   scene_version: number;
   events: { t: number; kind: string; msg: string }[];
