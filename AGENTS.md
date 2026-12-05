@@ -45,6 +45,12 @@ npm run typecheck
 cd sim && PYTHONPATH=. uv run python -c "..."   # headless sim experiments
 ```
 
+## Git / pushing
+
+- Work is pushed to `https://github.com/Jaiaaryan/kiara-norma-core` (git remote `kiara`), branch `beklein/pcb-bench-twin`. The local branch already tracks it, so `git add -A && git commit && git push` is all it takes.
+- Never push to their `main`. This branch has no history in common with `main` (separate project), so don't merge or rebase onto it; a PR would need the project moved into a subfolder first.
+- Auth is the `gh` CLI (account `beklein`, push access); no browser needed. Never commit `.env`.
+
 ## Conventions
 
 - Tunables live in `sim/config/bench.yaml`: layout, cameras, arms, motion limits, cables and instruments. Boards live in `sim/boards/*.json` (mm, origin bottom-left).
