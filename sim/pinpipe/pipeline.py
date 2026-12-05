@@ -1,0 +1,302 @@
+"""Die Pin-Pipeline als Bibliothek, für den Aufruf aus dem Twin (ohne Tastatur).
+
+    pipe = PinPipeline(["links", "rechts"])
+    pipe.connect()                                   # beide Arme öffnen, haltend schalten
+    found = pipe.locate("Schraubenkopf der Klemme Relay 1 COM", height_mm=25)
+    pipe.probe("rechts", found["x_mm"], found["y_mm"], contact_mm=25)
+    pipe.retract("rechts")
+    pipe.home("rechts")
+
+Kette wie in goto_pin.py: Handyfoto -> Claude sucht das Ziel (find_pin.py) ->
+Tisch-Millimeter über die Marker (calibrate_table.py) -> Roboter-Koordinaten
+und Werkzeug je Arm (calibrate_robot.py) -> Gelenkwinkel mit der eigenen
+Kinematik (elrobot_kinematics.py) -> Fahrt über den Servobus (robot_control.py).
+
+Koordinaten nach außen: Tisch-Millimeter (x, y) und Höhen in mm über der
+Tischplatte. Ein Arm fährt immer von oben an und senkt sich in kleinen
+Schritten senkrecht ab.
+
+Geprüft wird vor jeder Fahrt: Ziel erreichbar, Spitze kommt unterwegs der
+Tischplatte nicht zu nah, und der fahrende Arm bleibt vom anderen Arm weg
+(grobe Prüfung über die Gelenkpunkte, ohne die genaue Form der Teile).
+Objekte auf dem Tisch kennt die Prüfung nicht.
+"""
+
+import math
+import threading
+
+import numpy as np
+
+import find_pin
+import robot_control
+import robots
+from calibrate_robot import (arm_model, height_above_table, load_table_to_robot,
+                             robot_to_table, table_to_robot)
+from calibrate_table import DEFAULT_TABLE, load_table, point_at_height, table_homography, to_mm
+from camera import CAMERA_HEIGHT_MM, PHOTO_SOURCE, FrameSource
+from goto_pin import (LIMIT_MARGIN, LOW_START_MM, MAX_SIDEWAYS_MM, MAX_STEP_DEG,
+                      MIN_PATH_HEIGHT_MM, START_LIFT_MM, tips_between)
+
+DESCENT_STEP_MM = 10.0       # Schrittweite beim senkrechten Absenken
+ARM_GAP_MM = 40.0            # so weit bleiben die Armglieder zweier Arme auseinander
+TOOL_GAP_MM = 8.0            # und so weit die beiden Werkzeuge (letztes Stück bis zur Spitze)
+DESCENT_SPEED = 0.2          # rad/s beim Absenken und Zurückziehen
+
+
+class PipelineError(RuntimeError):
+    pass
+
+
+def _segment_distance(p1, q1, p2, q2) -> float:
+    """Kleinster Abstand zweier Strecken im Raum."""
+    d1, d2, r = q1 - p1, q2 - p2, p1 - p2
+    a, e, f = d1 @ d1, d2 @ d2, d2 @ r
+    if a < 1e-12 and e < 1e-12:
+        return float(np.linalg.norm(r))
+    if a < 1e-12:
+        s, t = 0.0, np.clip(f / e, 0, 1)
+    else:
+        c = d1 @ r
+        if e < 1e-12:
+            s, t = np.clip(-c / a, 0, 1), 0.0
+        else:
+            b = d1 @ d2
+            denom = a * e - b * b
+            s = np.clip((b * f - c * e) / denom, 0, 1) if denom > 1e-12 else 0.0
+            t = (b * s + f) / e
+            if t < 0:
+                s, t = np.clip(-c / a, 0, 1), 0.0
+            elif t > 1:
+                s, t = np.clip((b - c) / a, 0, 1), 1.0
+    return float(np.linalg.norm((p1 + d1 * s) - (p2 + d2 * t)))
+
+
+class Arm:
+    """Ein echter Arm mit Verbindung, Kalibrierung und Kinematik."""
+
+    def __init__(self, name: str):
+        self.name = name
+        path = robots.file_for(name, "table_to_robot")
+        if not path.exists():
+            raise PipelineError(f"{path.name} fehlt: zuerst 'python calibrate_robot.py "
+                                f"--robot {name}' ausführen")
+        self.cal = load_table_to_robot(path)
+        self.model = arm_model(self.cal, robots.joint_limits(name))
+        self.bus = robot_control.load_arm(name)
+        self.home = None    # Haltung beim Verbinden: dorthin geht es zurück
+        self.way = []       # gefahrene Wegpunkte seit der Ausgangshaltung (Gelenkwinkel)
+        self.down = 0       # so viele der letzten Wegpunkte gehören zum Absenken
+
+    def angles(self) -> np.ndarray:
+        return np.array(self.bus.read_joint_angles())
+
+    def skeleton(self, q) -> np.ndarray:
+        """Gelenkpunkte und Spitze in Tisch-Koordinaten (mm, Höhe über dem Tisch)."""
+        points = self.model.joint_positions(q)
+        return np.array([[*robot_to_table(self.cal, p[0], p[1]),
+                          height_above_table(self.cal, p)] for p in points])
+
+
+class PinPipeline:
+    def __init__(self, robot_names, source: str = PHOTO_SOURCE):
+        self.source = source
+        self.lock = threading.Lock()       # immer nur eine Fahrt gleichzeitig
+        if not DEFAULT_TABLE.exists():
+            raise PipelineError("table_calibration.json fehlt: zuerst calibrate_table.py ausführen")
+        self.table = load_table(DEFAULT_TABLE)
+        self.arms = {name: Arm(robots.resolve(name)) for name in robot_names}
+        for arm in self.arms.values():
+            if arm.cal.get("table_calibration_created") != self.table.get("created"):
+                raise PipelineError(f"{arm.name}: Die Tisch-Kalibrierung ist neuer als die "
+                                    "Roboter-Kalibrierung. calibrate_robot.py wiederholen.")
+
+    # ------------------------------------------------------------ Verbindung
+    def connect(self) -> dict:
+        """Arme öffnen und dort haltend schalten, wo sie stehen. Liefert die Winkel."""
+        # Erst alle Arme lesen (zeigt fehlende Kalibrierung, bevor einer Kraft bekommt)
+        angles = {name: arm.angles() for name, arm in self.arms.items()}
+        for name, arm in self.arms.items():
+            arm.bus.set_torque(True)
+            q = angles[name]
+            lower = np.array([lim[0] for lim in arm.bus.JOINT_LIMITS]) + LIMIT_MARGIN
+            upper = np.array([lim[1] for lim in arm.bus.JOINT_LIMITS]) - LIMIT_MARGIN
+            arm.home = np.clip(q, lower, upper)
+            arm.way, arm.down = [arm.home], 0
+            angles[name] = q
+        return angles
+
+    def close(self) -> None:
+        for arm in self.arms.values():
+            arm.bus.close()
+
+    def measured(self) -> dict:
+        return {name: arm.angles() for name, arm in self.arms.items()}
+
+    def torque(self, name: str) -> bool:
+        return self.arms[name].bus._torque_is_on()
+
+    def set_torque(self, name: str, enabled: bool) -> None:
+        arm = self.arms[name]
+        arm.bus.set_torque(enabled)
+        if enabled:  # von Hand bewegt: die jetzige Haltung ist die neue Ausgangshaltung
+            arm.home = arm.angles()
+            arm.way, arm.down = [arm.home], 0
+
+    def stop(self) -> None:
+        """Laufende Fahrten abbrechen; die Arme bleiben haltend stehen."""
+        for arm in self.arms.values():
+            arm.bus.stop()
+
+    # ------------------------------------------------------------ Sehen
+    def locate(self, description: str, height_mm: float = 0.0, zoom: bool = True) -> dict:
+        """Sucht das beschriebene Ziel im Kamerabild. Die Arme müssen dafür aus
+        dem Bild sein. Liefert Tisch-Millimeter für ein Ziel in height_mm Höhe."""
+        try:
+            src = FrameSource(self.source)
+            image = src.read()
+            src.close()
+            found = find_pin.locate(image, description, zoom=zoom)
+            H, marker_ids = table_homography(image, self.table)
+        except (RuntimeError, OSError) as e:
+            raise PipelineError(str(e)) from e
+        result = {"found": found["found"], "label": found["label"],
+                  "confidence": found["confidence"], "markers": marker_ids,
+                  "pixel": found["center"], "x_mm": None, "y_mm": None}
+        if found["found"]:
+            x, y = point_at_height(H, image.shape, found["center"], height_mm,
+                                   CAMERA_HEIGHT_MM, len(marker_ids))
+            result["x_mm"], result["y_mm"] = float(x), float(y)
+        return result
+
+    # ------------------------------------------------------------ Planen
+    def _check_other_arms(self, arm: Arm, a, b) -> None:
+        """Bleibt der Arm auf dem Stück von a nach b von den anderen Armen weg?"""
+        others = [(o.name, o.skeleton(o.way[-1])) for o in self.arms.values() if o is not arm]
+        if not others:
+            return
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        for t in np.linspace(0.0, 1.0, 9):
+            mine = arm.skeleton(a + (b - a) * t)
+            for other_name, theirs in others:
+                for i in range(1, len(mine) - 1):          # ab dem Schultergelenk
+                    for j in range(1, len(theirs) - 1):
+                        tools = i == len(mine) - 2 and j == len(theirs) - 2
+                        gap = TOOL_GAP_MM if tools else ARM_GAP_MM
+                        d = _segment_distance(mine[i], mine[i + 1], theirs[j], theirs[j + 1])
+                        if d < gap:
+                            raise PipelineError(
+                                f"{arm.name} käme {other_name} auf {d:.0f} mm nahe "
+                                f"(erlaubt: {gap:.0f} mm). {other_name} zuerst zurückziehen.")
+
+    def _plan(self, arm: Arm, start, hover: np.ndarray, contact: np.ndarray) -> dict:
+        """Wegpunkte von start über den Punkt über dem Ziel bis zum Ziel."""
+        top = arm.model.ik(hover)
+        if not top.reachable:
+            raise PipelineError(f"{arm.name}: Punkt über dem Ziel nicht erreichbar "
+                                f"(es fehlen {top.position_error * 1000:.0f} mm)")
+        descent = [top]
+        steps = max(1, math.ceil((hover[2] - contact[2]) * 1000 / DESCENT_STEP_MM))
+        for k in range(1, steps + 1):
+            point = hover + (contact - hover) * (k / steps)
+            step = arm.model.ik(point, seed=descent[-1].angles)
+            turn = float(np.degrees(np.abs(step.angles - descent[-1].angles).max()))
+            if not step.reachable or turn > MAX_STEP_DEG:
+                raise PipelineError(f"{arm.name}: Absenken nicht möglich (Schritt {k} von {steps}"
+                                    + ("" if step.reachable else ", nicht erreichbar") + ")")
+            descent.append(step)
+
+        approach = [np.asarray(start, dtype=float)]
+        start_tip, start_axis = arm.model.fk(approach[0])
+        if height_above_table(arm.cal, start_tip) < LOW_START_MM:
+            raised = arm.model.ik(start_tip + [0.0, 0.0, START_LIFT_MM / 1000.0],
+                                  direction=start_axis, seed=approach[0])
+            if raised.reachable:
+                approach.append(raised.angles)
+        approach.append(top.angles)
+
+        checked = approach[1:] if len(approach) == 3 else approach
+        tips = np.concatenate([tips_between(arm.model, a, b)
+                               for a, b in zip(checked[:-1], checked[1:])])
+        lowest = min(height_above_table(arm.cal, tip) for tip in tips)
+        if lowest < MIN_PATH_HEIGHT_MM:
+            raise PipelineError(f"{arm.name}: Auf der Anfahrt käme die Spitze dem Tisch auf "
+                                f"{lowest:.0f} mm nahe. Arm vorher höher zurückziehen.")
+        down = [step.angles for step in descent]
+        down_tips = np.concatenate([tips_between(arm.model, a, b)
+                                    for a, b in zip(down[:-1], down[1:])])
+        sideways = float(np.linalg.norm(down_tips[:, :2] - contact[:2], axis=1).max() * 1000)
+        if sideways > MAX_SIDEWAYS_MM:
+            raise PipelineError(f"{arm.name}: Beim Absenken würde die Spitze {sideways:.0f} mm "
+                                "seitlich ausweichen.")
+        waypoints = approach[1:] + down[1:]
+        for a, b in zip([approach[0]] + waypoints[:-1], waypoints):
+            self._check_other_arms(arm, a, b)
+        return {"approach": approach[1:], "descent": down[1:], "tilt_deg": descent[-1].tilt_deg,
+                "lowest_mm": lowest, "sideways_mm": sideways}
+
+    # ------------------------------------------------------------ Fahren
+    def _drive(self, arm: Arm, waypoints, speed) -> None:
+        for angles in waypoints:
+            if not arm.bus.move_joints(angles, speed=speed):
+                arm.way.append(arm.angles())
+                raise PipelineError(f"{arm.name}: nicht angekommen (blockiert oder abgebrochen); "
+                                    "der Arm hält seine Stellung")
+            arm.way.append(np.asarray(angles, dtype=float))
+
+    def probe(self, name: str, x_mm: float, y_mm: float, contact_mm: float,
+              hover_mm: float = 20.0, press_mm: float = 0.0, speed=None) -> dict:
+        """Spitze von oben auf den Punkt (x_mm, y_mm) in contact_mm Höhe setzen.
+
+        Der Arm fährt erst hover_mm darüber und senkt sich dann senkrecht ab,
+        press_mm tiefer als die angegebene Höhe (Andruck). Es gibt keinen
+        Berührungssensor: "angekommen" heißt, die Sollhöhe ist erreicht."""
+        arm = self.arms[name]
+        with self.lock:
+            if arm.down:
+                self._retract(arm)
+            contact = table_to_robot(arm.cal, x_mm, y_mm, contact_mm - press_mm)
+            hover = table_to_robot(arm.cal, x_mm, y_mm, contact_mm + hover_mm)
+            plan = self._plan(arm, arm.way[-1], hover, contact)
+            self._drive(arm, plan["approach"], speed)
+            self._drive(arm, plan["descent"], DESCENT_SPEED)
+            arm.down = len(plan["descent"])
+            tip, axis = arm.model.fk(arm.angles())
+            tx, ty = robot_to_table(arm.cal, tip[0], tip[1])
+            return {"arm": name, "tip_mm": [float(tx), float(ty)],
+                    "height_mm": height_above_table(arm.cal, tip),
+                    "off_target_mm": float(np.linalg.norm(tip - contact) * 1000),
+                    "tilt_deg": float(plan["tilt_deg"]), "lowest_mm": float(plan["lowest_mm"])}
+
+    def _retract(self, arm: Arm) -> None:
+        """Den Weg des Absenkens rückwärts bis über das Ziel."""
+        if not arm.down:
+            return
+        back = arm.way[-arm.down - 1:-1][::-1]
+        arm.down = 0
+        for angles in back:
+            if not arm.bus.move_joints(angles, speed=DESCENT_SPEED):
+                arm.way.append(arm.angles())
+                raise PipelineError(f"{arm.name}: Zurückziehen nicht angekommen; "
+                                    "der Arm hält seine Stellung")
+            arm.way.pop()
+
+    def retract(self, name: str) -> dict:
+        arm = self.arms[name]
+        with self.lock:
+            self._retract(arm)
+        return {"arm": name}
+
+    def home(self, name: str, speed=None) -> dict:
+        """Auf dem gefahrenen Weg zurück in die Ausgangshaltung."""
+        arm = self.arms[name]
+        with self.lock:
+            self._retract(arm)
+            while len(arm.way) > 1:
+                target = arm.way[-2]
+                self._check_other_arms(arm, arm.way[-1], target)
+                if not arm.bus.move_joints(target, speed=speed):
+                    arm.way.append(arm.angles())
+                    raise PipelineError(f"{arm.name}: Rückfahrt nicht angekommen; "
+                                        "der Arm hält seine Stellung")
+                arm.way.pop()
+        return {"arm": name}

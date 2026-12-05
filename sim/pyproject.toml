@@ -14,6 +14,8 @@ dependencies = [
   "pydantic>=2.7",
   "websockets>=13",       # NormaCore Station client (real mode, benchsim/station.py)
   "protobuf>=7.35",       # Station protocol stubs (benchsim/normacore/proto, generated with protoc 7.35)
+  "scipy>=1.11",          # pin pipeline (sim/pinpipe): inverse kinematics + calibration fits
+  "pyserial>=3.5",        # pin pipeline: direct Feetech servo bus (real.driver: pinpipe)
 ]
 
 [project.optional-dependencies]

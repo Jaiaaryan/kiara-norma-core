@@ -294,7 +294,7 @@ export interface HardwareStatus {
   connected: boolean;
   arms: string[];
   error: string | null;
-  driver?: "station" | "feetech";
+  driver?: "station" | "feetech" | "pinpipe";
   url?: string;
   fault?: string | null;
   skipped?: string[]; // configured arms left twin-only at connect (bus missing / not calibrated)

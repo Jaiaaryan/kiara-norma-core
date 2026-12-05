@@ -69,6 +69,15 @@ cd sim && PYTHONPATH=. uv run python -c "..."   # headless sim experiments
 - No contact sensor on the real probes yet: in real mode a descent to the planned press depth counts as contact; the reading confirms it (floating DMM = miss). Servo-load contact sensing is the next step.
 - Test without hardware: `cd sim && PYTHONPATH=. uv run python tools/fake_station.py [--short-base 160]`, then switch to real.
 
+## Real robot through the pin pipeline (sim/pinpipe, `real.driver: pinpipe`)
+
+- Default driver of the hackathon bench (branch `nick-pin-pipeline`). The twin and the agent only give the order; the pipeline does the rest with its own code: Claude finds the described point on the top-camera photo (`find_pin.py`, through the Claude Code CLI `claude -p`, no API key), ArUco markers turn the pixel into table mm (`calibrate_table.py`), a per-arm fit turns that into arm coordinates and holds the tool tip + tool direction (`calibrate_robot.py`), `elrobot_kinematics.py` solves the joint angles from the ElRobot URDF and `robot_control.py` drives the Feetech bus directly. NormaCore Station must not hold the buses.
+- Hooks: `sim/benchsim/pinpipe_bridge.py` (bridge + skills `probe`, `retract`, `home`, `reseat`, `check_pair` for the arms it drives), `POST /api/pin/locate` (vision), `lib/executor.ts` `locatePoint` (uses it when `state.hardware.driver === "pinpipe"`). The twin plans nothing for these arms; it mirrors their measured joints. The twin's fixture frame and the pipeline's table frame are tied through the marker centres (fit residual in `hardware.table_fit_rms_mm`).
+- Arms: `arms[].hardware.bus` must equal a `usb_serial` in `sim/pinpipe/robots.json` (`python robot_control.py scan` lists them). `rechts` is the leader arm (7.4 V servos, smaller motor-7 range).
+- Calibrate on the machine the arms are plugged into, in `sim/pinpipe/`: `python calibrate_table.py` (once per sheet layout), `python robot_control.py --robot NAME calibrate` (servo stops), `python calibrate_robot.py --robot NAME` (hold the needle vertical twice, then touch the numbered checkerboard corners). Stand-alone test without the twin: `python goto_pin.py "..." --zoom --robot NAME [--dry-run]`.
+- Checks before a move: target reachable, tip stays above the desk on the way, moving arm stays clear of the other arm (joint-point distances, coarse). No contact sensor: reaching the planned height counts as contact. Objects on the desk are not known to it.
+- Not verified yet: the Next.js side was changed without `npm run typecheck`, and the sim server has not been run with this driver. The Station bridge, the OpenAI point locating and the top-camera board tracking are still in the tree; with this driver they are not used for real moves.
+
 ## Conventions
 
 - Tunables live in `sim/config/bench.yaml`: layout, cameras, arms, motion limits, cables and instruments. Boards live in `sim/boards/*.json` (mm, origin bottom-left).

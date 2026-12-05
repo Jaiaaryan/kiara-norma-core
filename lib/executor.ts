@@ -55,6 +55,9 @@ let reuseMeterSetup = false;
 /** Real robot without cameras (default; Settings -> AI -> "real: use cameras" turns vision on): plan + pin positions
  *  from the twin's board model, no camera or AI vision at all; meter readings stay empty. Tests the arm motion. */
 const noVision = () => !isSim() && !useSettings.getState().realCameras;
+/** Real robot on the pin pipeline (real.driver: pinpipe, sim/pinpipe): it locates the points itself on the top-camera
+ *  photo and drives the arms with its own inverse kinematics; the twin only gives the order and mirrors the arms. */
+const pinPipeline = () => !isSim() && useBench.getState().state?.hardware?.driver === "pinpipe";
 const groundTruth = () => noVision() || (isSim() && (demoMode || useSettings.getState().simGroundTruth || useBench.getState().aiConfigured === false));
 
 // ------------------------------------------------------------------------------------------ bench capabilities
@@ -160,6 +163,18 @@ function oracleTarget(p: ProbePoint): Target | null {
 type Crop = { image: string; x0: number; y0: number; x1: number; y1: number };
 
 async function locatePoint(p: ProbePoint) {
+  if (pinPipeline()) {
+    // Our own vision (sim/pinpipe): Claude finds the described point on the top-camera photo. The board model only
+    // supplies the feature height of a known pad; the position comes from the picture.
+    const known = oracleTarget(p);
+    const height = known?.height_mm ?? KIND_HEIGHT_MM[p.target_kind];
+    const query = p.target_query.replace(/\s*\[pad:[^\]]+\]/, "");
+    const r = await simPost<{ ok: boolean; found: boolean; x_mm: number | null; y_mm: number | null; confidence: string; label: string; error?: string }>("/api/pin/locate", { query, height_mm: height });
+    if (!r.ok || !r.found || r.x_mm == null || r.y_mm == null) throw new Error(`pin pipeline: ${r.error ?? `not found (${r.label})`}`);
+    const confidence = r.confidence === "high" ? 0.9 : r.confidence === "medium" ? 0.7 : 0.4;
+    setTarget(p.id, { x_mm: r.x_mm, y_mm: r.y_mm, kind: known?.kind ?? p.target_kind, confidence, source: "pin-pipeline", label: r.label, height_mm: height });
+    return log("ok", `${p.id} ${p.label}: pin pipeline (${r.x_mm}, ${r.y_mm}) mm · ${r.confidence} · "${r.label}"`);
+  }
   if (groundTruth()) {
     const t = oracleTarget(p);
     if (t) {
@@ -208,6 +223,7 @@ async function locatePoint(p: ProbePoint) {
 }
 
 async function refinePoint(p: ProbePoint) {
+  if (pinPipeline()) return log("info", `${p.id}: no wrist-camera refine with the pin pipeline`);
   if (groundTruth() || !useSettings.getState().refinePins || !camOn("gripper") || (!isSim() && !useSettings.getState().cameras.gripper.deviceId)) return log("info", `${p.id}: gripper-cam refine disabled`);
   const t = targetOf(p.id);
   if (!t) throw new Error("locate_point first");
@@ -683,7 +699,7 @@ async function runStep(step: Step, plan: Plan) {
   };
   switch (step.skill) {
     case "locate_pcb":
-      if (!groundTruth()) await locatePcb();
+      if (!groundTruth() && !pinPipeline()) await locatePcb();
       return;
     case "locate_point":
       return locatePoint(needP());

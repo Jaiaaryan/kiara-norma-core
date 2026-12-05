@@ -402,6 +402,8 @@ class Simulator:
             return c
 
     def halt(self, arm: str | None = None):
+        if self.hw is not None and hasattr(self.hw, "stop"):   # pin pipeline: stop its own running move
+            self.hw.stop()
         with self.lock:
             for c in self.ctrl.values():
                 if arm and c.name != arm:
@@ -444,6 +446,9 @@ class Simulator:
     def _make_bridge(self):
         """real.driver: station (NormaCore Station, calibrated in its web UI; default) | feetech (direct serial)."""
         driver = (self.cfg.get("real") or {}).get("driver", "station")
+        if driver == "pinpipe":   # our own vision + IK + servo control (sim/pinpipe); the twin only mirrors
+            from .pinpipe_bridge import PinPipeBridge
+            return PinPipeBridge(self.cfg, self)
         if driver == "feetech":
             from .hardware import HardwareBridge
             return HardwareBridge(self.cfg)

@@ -1,0 +1,537 @@
+"""Steuerung des NormaCore ElRobot (Follower-Arm) direkt über den Servobus.
+
+    import robot_control as robot
+
+    winkel = robot.read_joint_angles()     # 7 Winkel der Motoren 1 bis 7
+    robot.move_joints([0.0] * 7)           # langsam in die Nullstellung
+    robot.set_torque(False)                # kraftlos: Arm von Hand führbar
+
+    python robot_control.py                # Winkel laufend anzeigen
+    python robot_control.py torque off     # kraftlos schalten (oder: on)
+    python robot_control.py calibrate      # Anschläge neu von Hand messen
+    python robot_control.py scan           # angeschlossene Adapter und ihre Motoren zeigen
+
+Mehrere Roboter: Namen und USB-Seriennummern stehen in robots.json (siehe
+robots.py). Dann wählt  --robot NAME  vor dem Befehl den Roboter, im Code
+robot.use_robot("NAME"). Jeder Roboter hat seine eigene Datei
+robot_calibration_<name>.json.
+
+Winkel in Radiant, Zählweise des URDF (elrobot_follower.urdf): Nullstellung =
+Arm senkrecht nach oben, Unterarm waagerecht nach vorn; ein positiver Winkel an
+Motor 1 dreht den Arm von oben gesehen nach links.
+
+Umrechnung Servoschritte <-> Winkel wie im norma-core-Repo
+(software/station/examples/elrobot-ik-api, src/elrobot_ik/calibration/mapper.py):
+Pro Motor wird der Schrittbereich zwischen den beiden mechanischen Anschlägen
+linear auf die Gelenkgrenzen des URDF abgebildet, mehr Schritte = größerer
+Winkel. Die Schritte an den Anschlägen stehen in robot_calibration.json.
+
+Motor 8 (Greifer) wird weder gelesen noch geschaltet. Ins EEPROM der Servos
+wird nichts geschrieben.
+
+Der serielle Anschluss kann nur von einem Programm geöffnet sein: databoticsOS
+vorher vom Roboter trennen. Endet ein Programm, bleibt der Arm, wie er ist; ein
+haltender Arm hält also weiter, bis set_torque(False) gerufen wird.
+"""
+
+import argparse
+import json
+import math
+import struct
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import serial
+from serial.tools import list_ports
+
+import robots
+
+# USB-Seriennummer des Adapters am Follower-Arm. Die COM-Nummer wechselt von
+# Start zu Start, die Seriennummer nicht. PORT (z. B. "COM16") hat Vorrang.
+USB_SERIAL = "5B3E090139"
+PORT = None
+BAUDRATE = 1_000_000
+
+CALIBRATION_PATH = Path(__file__).parent / "robot_calibration.json"
+
+MOTOR_IDS = (1, 2, 3, 4, 5, 6, 7)
+# Gelenkgrenzen in rad aus elrobot_follower.urdf (rev_motor_01 bis rev_motor_07)
+FOLLOWER_JOINT_LIMITS = (
+    (-1.5509, 1.5509),
+    (-1.6122, 1.6122),
+    (-1.7610, 1.7610),
+    (-1.7533, 1.7533),
+    (-2.62, 3.252),
+    (-1.3775, 1.7641),
+    (-3.2014, 2.7336),
+)
+# Grenzen des gewählten Roboters; use_robot trägt Abweichungen aus robots.json ein
+JOINT_LIMITS = FOLLOWER_JOINT_LIMITS
+_robot_option = ""  # " --robot NAME" für Hinweise in Meldungen
+
+TICKS_PER_REV = 4096
+TICKS_PER_RAD = TICKS_PER_REV / (2 * math.pi)
+
+DEFAULT_SPEED = 0.35  # rad/s (20 Grad/s) für den Motor mit dem weitesten Weg
+MAX_SPEED = 2.0       # rad/s; schneller lehnt move_joints ab
+# Rampe beim Anfahren und Bremsen, Einheit des Servos: 100 Schritte/s².
+ACCELERATION = 20
+
+# Ein Motor gilt als angekommen, wenn er so nah am Ziel steht (1,3 Grad).
+ARRIVAL_TICKS = 15
+# Der Arm steht, wenn sich so lange kein Motor um mehr als STILL_TICKS bewegt.
+STILL_TICKS = 2
+STILL_S = 0.3
+# Die Servos regeln ohne I-Anteil und bleiben unter Last ein Stück vor dem Ziel
+# stehen. Wie im IK-Beispiel des Repos wird das Ziel dann um den Rest
+# verschoben: höchstens MAX_NUDGES Mal, nur bei Resten bis NUDGE_RANGE_TICKS
+# (mehr heißt: der Arm ist blockiert), bis der Rest höchstens NUDGE_TICKS ist.
+NUDGE_TICKS = 4
+NUDGE_RANGE_TICKS = 60
+MAX_NUDGES = 3
+NUDGE_SPEED = round(DEFAULT_SPEED * TICKS_PER_RAD)  # Schritte/s
+# Langsamer fährt kein Motor (Schritte/s, 1,8 Grad/s), auch der mit dem
+# kürzesten Weg nicht: Sonst kriecht er, und sein Kriechen sieht aus wie Stehen.
+MIN_MOTOR_SPEED = 20
+POLL_S = 0.02
+
+# Register des ST3215 (ab 40 im RAM)
+ADDR_TORQUE_ENABLE = 40
+ADDR_ACCELERATION = 41   # 41 Beschleunigung, 42 Ziel, 44 Zeit, 46 Geschwindigkeit
+ADDR_PRESENT_POSITION = 56
+
+INST_READ = 2
+INST_WRITE = 3
+ATTEMPTS = 3
+
+_bus = None
+_calibration = None
+_stop = threading.Event()
+
+
+def stop() -> None:
+    """Bricht eine laufende Fahrt ab (aus einem anderen Thread): Der Arm bleibt
+    stehen, wo er gerade ist, und hält. move_joints kehrt dann mit False zurück."""
+    _stop.set()
+
+
+def close() -> None:
+    """Schließt den seriellen Anschluss. Am Zustand der Motoren ändert das nichts."""
+    global _bus
+    if _bus is not None:
+        _bus.serial.close()
+        _bus = None
+
+
+def load_arm(name: str | None):
+    """Eigene Kopie dieses Moduls für einen Roboter aus robots.json.
+
+    Das Modul selbst spricht immer nur mit einem Arm. Wer zwei Arme gleichzeitig
+    offen halten will, holt sich hiermit je Arm eine Kopie mit eigener Verbindung:
+        links = robot_control.load_arm("links"); links.read_joint_angles()
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"robot_control_{name}", __file__)
+    arm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(arm)
+    arm.use_robot(name)
+    return arm
+
+
+class _Bus:
+    """Feetech-Servobus: Register lesen und schreiben, jede Antwort geprüft."""
+
+    def __init__(self, port: str):
+        self.port = port
+        # Der Twin liest die Winkel aus einem anderen Thread, während eine Fahrt
+        # läuft: immer nur eine Anfrage gleichzeitig auf dem Bus.
+        self.lock = threading.Lock()
+        try:
+            self.serial = serial.Serial(port, BAUDRATE, timeout=0.05, write_timeout=0.25)
+        except serial.SerialException as error:
+            if "PermissionError" in str(error) or "Zugriff" in str(error):
+                raise IOError(
+                    f"Anschluss {port} ist belegt: Läuft databoticsOS oder ein "
+                    "anderes Programm am Arm? Dort zuerst trennen.") from error
+            # Manche CH343-Treiber nehmen 1 Mbaud erst nach dem Öffnen an
+            self.serial = serial.Serial(timeout=0.05, write_timeout=0.25)
+            self.serial.port = port
+            self.serial.open()
+            self.serial.baudrate = BAUDRATE
+
+    def _transfer(self, motor: int, instruction: int, params: bytes, reply_length: int) -> bytes:
+        body = bytes([motor, len(params) + 2, instruction]) + params
+        packet = b"\xff\xff" + body + bytes([~sum(body) & 0xFF])
+        for _ in range(ATTEMPTS):
+            with self.lock:
+                self.serial.reset_input_buffer()
+                self.serial.write(packet)
+                reply = self.serial.read(6 + reply_length)
+            if (len(reply) == 6 + reply_length and reply[:2] == b"\xff\xff"
+                    and reply[2] == motor and reply[3] == reply_length + 2
+                    and ~sum(reply[2:-1]) & 0xFF == reply[-1]):
+                return reply[5:-1]
+        raise IOError(f"Motor {motor} antwortet nicht (Anschluss {self.port}). "
+                      "Ist das Netzteil des Arms eingeschaltet?")
+
+    def read(self, motor: int, address: int, length: int) -> bytes:
+        return self._transfer(motor, INST_READ, bytes([address, length]), length)
+
+    def write(self, motor: int, address: int, data: bytes) -> None:
+        self._transfer(motor, INST_WRITE, bytes([address]) + data, 0)
+
+
+def use_robot(name: str | None) -> None:
+    """Wählt den Roboter aus robots.json, mit dem dieses Modul ab jetzt spricht.
+
+    Schließt eine offene Verbindung zum bisherigen Roboter. None lässt alles,
+    wie es ist (ein einzelner, unbenannter Roboter ohne robots.json)."""
+    global USB_SERIAL, CALIBRATION_PATH, JOINT_LIMITS, _robot_option, _bus, _calibration
+    if name is None:
+        return
+    serial_number = robots.usb_serial(name)
+    overrides = robots.joint_limits(name)
+    if _bus is not None:
+        _bus.serial.close()
+        _bus = None
+    _calibration = None
+    USB_SERIAL = serial_number
+    CALIBRATION_PATH = robots.file_for(name, "robot_calibration")
+    JOINT_LIMITS = tuple(overrides.get(motor, limits)
+                         for motor, limits in zip(MOTOR_IDS, FOLLOWER_JOINT_LIMITS))
+    _robot_option = f" --robot {name}"
+
+
+def scan() -> None:
+    """Zeigt alle USB-Seriell-Adapter und welche Motoren daran antworten.
+    Liest nur, bewegt nichts."""
+    names = {entry["usb_serial"]: name for name, entry in robots.load().items()}
+    ports = [p for p in list_ports.comports() if p.serial_number]
+    if not ports:
+        print("Kein USB-Seriell-Adapter gefunden. USB-Kabel und Netzteil prüfen.")
+        return
+    for port in ports:
+        label = names.get(port.serial_number, "nicht in robots.json")
+        try:
+            bus = _Bus(port.device)
+        except (OSError, serial.SerialException) as error:
+            print(f"{port.device}  Seriennummer {port.serial_number}  ({label}): "
+                  f"nicht zu öffnen ({error})")
+            continue
+        answering = []
+        for motor in range(1, 10):
+            try:
+                bus.read(motor, ADDR_PRESENT_POSITION, 2)
+                answering.append(motor)
+            except IOError:
+                pass
+        bus.serial.close()
+        print(f"{port.device}  Seriennummer {port.serial_number}  ({label}): "
+              f"Motoren {answering if answering else 'keine Antwort (Netzteil an?)'}")
+
+
+def _connection() -> _Bus:
+    global _bus
+    if _bus is None:
+        port = PORT
+        if port is None:
+            ports = [p.device for p in list_ports.comports() if p.serial_number == USB_SERIAL]
+            if len(ports) != 1:
+                raise IOError(
+                    f"Adapter des Follower-Arms (USB-Seriennummer {USB_SERIAL}) nicht "
+                    f"gefunden: {len(ports)} passende Anschlüsse. USB-Kabel prüfen "
+                    "oder PORT in robot_control.py setzen.")
+            port = ports[0]
+        _bus = _Bus(port)
+    return _bus
+
+
+def _ticks_at_limits() -> list:
+    """Pro Motor die Schritte an der unteren und der oberen Gelenkgrenze."""
+    global _calibration
+    if _calibration is None:
+        try:
+            data = json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise RuntimeError(f"{CALIBRATION_PATH.name} fehlt: zuerst 'python "
+                               f"robot_control.py{_robot_option} calibrate' ausführen") from None
+        ranges = [tuple(data["ticks_at_limits"][str(motor)]) for motor in MOTOR_IDS]
+        for motor, (low, high) in zip(MOTOR_IDS, ranges):
+            if not 0 <= low < high < TICKS_PER_REV:
+                raise ValueError(f"{CALIBRATION_PATH.name}: Motor {motor} hat den "
+                                 f"ungültigen Bereich {low} bis {high}")
+        _calibration = ranges
+    return _calibration
+
+
+def _ticks_to_angle(index: int, ticks: float) -> float:
+    (lower, upper), (low, high) = JOINT_LIMITS[index], _ticks_at_limits()[index]
+    return lower + (ticks - low) * (upper - lower) / (high - low)
+
+
+def _angle_to_ticks(index: int, angle: float) -> int:
+    (lower, upper), (low, high) = JOINT_LIMITS[index], _ticks_at_limits()[index]
+    return round(low + (angle - lower) * (high - low) / (upper - lower))
+
+
+def _read_ticks(for_motion: bool = False) -> dict:
+    """Stellung der Motoren 1 bis 7 in Schritten (0 bis 4095).
+
+    Ein eingeschalteter ST3215 zählt weiter, wenn seine Welle über die
+    Nahtstelle des Encoders gedreht wird, und meldet dann mehr als 4095 oder
+    einen negativen Wert (Bit 15). Zum Lesen wird das zurückgefaltet. Fahren
+    darf der Motor so nicht: Ziele liegen immer in 0 bis 4095, er würde eine
+    ganze Umdrehung fahren, durch seinen Anschlag."""
+    bus = _connection()
+    ticks, off_count = {}, []
+    for motor in MOTOR_IDS:
+        (word,) = struct.unpack("<H", bus.read(motor, ADDR_PRESENT_POSITION, 2))
+        if word & 0x8000:
+            off_count.append(motor)
+            ticks[motor] = -(word & 0x7FFF) % TICKS_PER_REV
+        else:
+            if word >= TICKS_PER_REV:
+                off_count.append(motor)
+            ticks[motor] = word % TICKS_PER_REV
+    if for_motion and off_count:
+        raise RuntimeError(
+            f"Motor {off_count} zählt seine Stellung außerhalb einer Umdrehung. "
+            "Netzteil des Arms aus- und wieder einschalten, während jedes Gelenk "
+            "zwischen seinen Anschlägen steht, dann noch einmal.")
+    return ticks
+
+
+def read_joint_angles() -> list:
+    """Aktuelle Winkel der Motoren 1 bis 7 in rad (Zählweise des URDF)."""
+    ticks = _read_ticks()
+    return [_ticks_to_angle(i, ticks[motor]) for i, motor in enumerate(MOTOR_IDS)]
+
+
+def set_torque(enabled: bool) -> None:
+    """Motoren 1 bis 7 haltend (True) oder kraftlos (False) schalten.
+
+    Kraftlos sackt der Arm ab: vorher festhalten. Beim Einschalten hält der
+    Arm die Stellung, in der er gerade steht."""
+    bus = _connection()
+    if enabled:
+        # Vor dem Einschalten bekommt jeder Motor seine jetzige Stellung als
+        # Ziel, sonst springt er auf ein altes Ziel aus einem früheren Programm.
+        ticks = _read_ticks(for_motion=True)
+        speed = round(DEFAULT_SPEED * TICKS_PER_RAD)
+        for motor in MOTOR_IDS:
+            bus.write(motor, ADDR_ACCELERATION,
+                      struct.pack("<BHHH", ACCELERATION, ticks[motor], 0, speed))
+    try:
+        for motor in MOTOR_IDS:
+            bus.write(motor, ADDR_TORQUE_ENABLE, bytes([int(enabled)]))
+            if bus.read(motor, ADDR_TORQUE_ENABLE, 1)[0] != int(enabled):
+                raise IOError(f"Motor {motor} hat das Umschalten nicht übernommen")
+    except IOError:
+        if enabled:  # nie einen halb eingeschalteten Arm zurücklassen
+            for motor in MOTOR_IDS:
+                try:
+                    bus.write(motor, ADDR_TORQUE_ENABLE, bytes([0]))
+                except IOError:
+                    pass
+        raise
+
+
+def _torque_is_on() -> bool:
+    bus = _connection()
+    return all(bus.read(motor, ADDR_TORQUE_ENABLE, 1)[0] == 1 for motor in MOTOR_IDS)
+
+
+def move_joints(angles: list, speed: float | None = None) -> bool:
+    """Motoren 1 bis 7 auf die Winkel fahren (rad, Zählweise des URDF).
+
+    Kehrt zurück, wenn der Arm am Ziel steht (True), oder nach einem Timeout
+    (False), zum Beispiel wenn er blockiert ist. speed: rad/s für den Motor mit
+    dem weitesten Weg; die anderen fahren so, dass alle gleichzeitig ankommen.
+    Ohne Angabe DEFAULT_SPEED. Ein Winkel außerhalb der Gelenkgrenzen ist ein
+    ValueError, es wird dann nichts gefahren. Schaltet die Motoren bei Bedarf
+    haltend."""
+    angles = [float(angle) for angle in angles]
+    if len(angles) != len(MOTOR_IDS):
+        raise ValueError(f"{len(MOTOR_IDS)} Winkel erwartet, {len(angles)} bekommen")
+    for motor, angle, (lower, upper) in zip(MOTOR_IDS, angles, JOINT_LIMITS):
+        if not lower <= angle <= upper:  # trifft auch NaN
+            raise ValueError(f"Motor {motor}: {angle:.4f} rad liegt außerhalb der "
+                             f"Grenzen {lower} bis {upper}")
+    speed = DEFAULT_SPEED if speed is None else float(speed)
+    if not 0 < speed <= MAX_SPEED:
+        raise ValueError(f"speed muss über 0 und höchstens {MAX_SPEED} rad/s sein")
+    goals = {motor: _angle_to_ticks(i, angle)
+             for i, (motor, angle) in enumerate(zip(MOTOR_IDS, angles))}
+
+    bus = _connection()
+    _stop.clear()
+    start = _read_ticks(for_motion=True)
+    if not _torque_is_on():
+        set_torque(True)
+    duration = max(abs(goals[m] - start[m]) for m in MOTOR_IDS) / (speed * TICKS_PER_RAD)
+    for motor in MOTOR_IDS:
+        # Nie 0: Das hieße beim Servo "so schnell wie möglich".
+        motor_speed = MIN_MOTOR_SPEED
+        if duration > 0:
+            motor_speed = max(MIN_MOTOR_SPEED,
+                              math.ceil(abs(goals[motor] - start[motor]) / duration))
+        bus.write(motor, ADDR_ACCELERATION,
+                  struct.pack("<BHHH", ACCELERATION, goals[motor], 0, motor_speed))
+    return _wait_until_there(goals, timeout=1.5 * duration + 3.0)
+
+
+def _wait_until_there(goals: dict, timeout: float) -> bool:
+    bus = _connection()
+    limits = dict(zip(MOTOR_IDS, _ticks_at_limits()))
+    commanded = dict(goals)
+    nudges = 0
+    ticks = reference = _read_ticks()
+    still_since = time.monotonic()
+    deadline = still_since + timeout
+    while time.monotonic() < deadline:
+        time.sleep(POLL_S)
+        ticks = _read_ticks()
+        if _stop.is_set():
+            # Abbruch: Ziel = jetzige Stellung, der Arm bleibt haltend stehen
+            for motor in goals:
+                bus.write(motor, ADDR_ACCELERATION, struct.pack(
+                    "<BHHH", ACCELERATION, ticks[motor], 0, NUDGE_SPEED))
+            return False
+        now = time.monotonic()
+        if max(abs(ticks[m] - reference[m]) for m in goals) > STILL_TICKS:
+            reference, still_since = ticks, now  # bewegt sich noch
+            continue
+        if now - still_since < STILL_S:
+            continue
+        # Der Arm steht.
+        rest = {m: goals[m] - ticks[m] for m in goals}
+        worst = max(abs(r) for r in rest.values())
+        if worst <= NUDGE_TICKS or (worst <= ARRIVAL_TICKS and nudges == MAX_NUDGES):
+            return True
+        if nudges < MAX_NUDGES and worst <= NUDGE_RANGE_TICKS:
+            for motor, r in rest.items():
+                if abs(r) > NUDGE_TICKS:
+                    low, high = limits[motor]
+                    commanded[motor] = max(low, min(high, commanded[motor] + r))
+                    bus.write(motor, ADDR_ACCELERATION, struct.pack(
+                        "<BHHH", ACCELERATION, commanded[motor], 0, NUDGE_SPEED))
+            nudges += 1
+            reference, still_since = ticks, now
+    # Timeout. Ein Arm, der am Ziel ist, aber nicht ganz ruhig steht, zählt
+    # trotzdem als angekommen.
+    return max(abs(goals[m] - ticks[m]) for m in goals) <= ARRIVAL_TICKS
+
+
+def calibrate() -> None:
+    """Anschläge der Motoren 1 bis 7 von Hand messen und speichern."""
+    global _calibration
+    input("Die Motoren 1 bis 7 werden kraftlos, der Arm sackt ab.\n"
+          "Arm festhalten, dann Enter ...")
+    set_torque(False)
+    first = _read_ticks()
+    # Fortlaufend gezählt, damit ein Weg über die Nahtstelle 0/4095 auffällt
+    position, low, high = dict(first), dict(first), dict(first)
+    stop = threading.Event()
+
+    def record():
+        last = dict(first)
+        while not stop.is_set():
+            try:
+                ticks = _read_ticks()
+            except IOError:
+                continue
+            for motor in MOTOR_IDS:
+                step = (ticks[motor] - last[motor] + 2048) % TICKS_PER_REV - 2048
+                position[motor] += step
+                low[motor] = min(low[motor], position[motor])
+                high[motor] = max(high[motor], position[motor])
+            last = ticks
+            time.sleep(POLL_S)
+
+    thread = threading.Thread(target=record, daemon=True)
+    thread.start()
+    try:
+        input("Jeden Motor einzeln und langsam an BEIDE mechanischen Anschläge "
+              "bewegen.\nReihenfolge egal. Danach Enter ...")
+    finally:
+        stop.set()
+        thread.join()
+
+    print("\nMotor  Schritte        gemessen   laut URDF")
+    problems = []
+    for motor, (lower, upper) in zip(MOTOR_IDS, JOINT_LIMITS):
+        measured = math.degrees((high[motor] - low[motor]) / TICKS_PER_RAD)
+        nominal = math.degrees(upper - lower)
+        note = ""
+        if low[motor] < 0 or high[motor] >= TICKS_PER_REV:
+            note = "  läuft über die Nahtstelle des Encoders"
+            problems.append(motor)
+        elif abs(measured - nominal) > 6:
+            note = "  weicht ab: beide Anschläge erreicht?"
+        print(f"  {motor}    {low[motor]:5d} bis {high[motor]:4d}   "
+              f"{measured:6.1f}°    {nominal:6.1f}°{note}")
+    if problems:
+        print(f"\nNicht gespeichert: Der Bereich von Motor {problems} liegt nicht "
+              "innerhalb einer Umdrehung des Encoders. Das kann dieses Modul nicht "
+              "abbilden.")
+        return
+    print("\nDer gemessene Bereich wird linear auf die Gelenkgrenzen gelegt. Ein "
+          "Motor, der nicht\nan beiden Anschlägen war, liest danach falsche Winkel.")
+    if input("Speichern? j = ja, sonst verwerfen: ").strip().lower() != "j":
+        print("Verworfen.")
+        return
+    CALIBRATION_PATH.write_text(json.dumps({
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "source": "python robot_control.py calibrate (Anschläge von Hand gemessen)",
+        "ticks_at_limits": {str(m): [low[m], high[m]] for m in MOTOR_IDS},
+    }, indent=2, ensure_ascii=False), encoding="utf-8")
+    _calibration = None
+    print(f"Gespeichert in {CALIBRATION_PATH.name}.")
+
+
+def _show_angles() -> None:
+    read_joint_angles()  # erst prüfen, dass der Arm antwortet
+    print("Winkel der Motoren 1 bis 7, Strg+C beendet.")
+    try:
+        while True:
+            angles = read_joint_angles()
+            print(" rad " + " ".join(f"{a:+7.3f}" for a in angles)
+                  + "  |  Grad " + " ".join(f"{math.degrees(a):+7.1f}" for a in angles))
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="ElRobot-Follower: ohne Befehl "
+                                                 "die Winkel laufend anzeigen")
+    parser.add_argument("--robot", help="Name des Roboters aus robots.json")
+    commands = parser.add_subparsers(dest="command")
+    torque = commands.add_parser("torque", help="Motoren haltend oder kraftlos schalten")
+    torque.add_argument("state", choices=["on", "off"])
+    commands.add_parser("calibrate", help="Anschläge von Hand neu messen")
+    commands.add_parser("scan", help="angeschlossene Adapter und ihre Motoren zeigen")
+    args = parser.parse_args()
+    try:
+        if args.command == "scan":
+            scan()
+            return
+        use_robot(robots.resolve(args.robot))
+        if args.command == "torque":
+            if args.state == "off":
+                input("Der Arm sackt ab. Festhalten, dann Enter ...")
+            set_torque(args.state == "on")
+            print("Motoren 1 bis 7 sind " + ("haltend." if args.state == "on" else "kraftlos."))
+        elif args.command == "calibrate":
+            calibrate()
+        else:
+            _show_angles()
+    except (OSError, RuntimeError, ValueError) as error:
+        sys.exit(f"Fehler: {error}")
+
+
+if __name__ == "__main__":
+    main()

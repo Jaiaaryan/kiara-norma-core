@@ -160,13 +160,21 @@ obstacles:
   - {name: camera_pole_base, kind: plate, pos: [0.0, -0.305], yaw_deg: 0, size: [0.12, 0.08, 0.006], color: "#111111"}
 
 real:               # real mode (Bottom bar: sim | real). robot/ has the Station setup + calibration how-to.
-  driver: station            # station: NormaCore Station (servo calibration in its web UI :8889) | feetech: direct
+  driver: pinpipe            # pinpipe: our own pipeline (sim/pinpipe): Claude finds the pin on the top-camera photo,
+                             # own inverse kinematics, direct servo bus; the twin only gives the order and mirrors
+                             # the arms. Station must not hold the buses.
+                             # station: NormaCore Station (servo calibration in its web UI :8889) | feetech: direct
                              # serial + sim/config/calibration.yaml (untested fallback)
   station_url: ws://127.0.0.1:8889/api   # env STATION_URL overrides (docker: ws://host.docker.internal:8889/api)
   speed: 1200                # servo goal speed (steps/s) / accel while streaming; capped at 1200 / 60 (robot/AGENTS.md)
   accel: 60
   rate_hz: 30                # joint goals streamed to Station
   vmax_scale: 0.5            # trajectories run at this fraction of motion.vmax/amax/jmax on the real arms
+
+pinpipe:            # real.driver: pinpipe (sim/benchsim/pinpipe_bridge.py -> sim/pinpipe/pipeline.py)
+  hover_mm: 20               # the tip first stops this far above the point, then goes straight down
+  press_mm: 1.0              # ... to this far below the nominal contact height (no contact sensor on the arms)
+  zoom: true                 # two Claude requests per point: find the board, then the pin on a full-resolution crop
 
 motion:
   vmax: [1.4, 1.4, 1.6, 1.8, 2.2, 2.2, 2.6]

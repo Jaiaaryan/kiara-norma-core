@@ -389,6 +389,34 @@ class SkillReq(BaseModel):
 SKILLS = {"home", "move_joints", "move_to", "move_relative", "probe", "retract", "probe_pad", "reseat", "check_pair"}
 
 
+def _pinpipe():
+    """The pin-pipeline bridge while real mode runs on it (real.driver: pinpipe), else None."""
+    hw = sim.hw if sim is not None and sim.mode == "real" else None
+    return hw if getattr(hw, "driver", "") == "pinpipe" and getattr(hw, "connected", False) else None
+
+
+class PinLocateReq(BaseModel):
+    query: str
+    height_mm: float = 0.0
+
+
+@app.post("/api/pin/locate")
+async def pin_locate(req: PinLocateReq):
+    """Pin pipeline vision: find the described point on the top-camera photo (Claude through the Claude Code CLI),
+    return fixture mm for a feature `height_mm` above the board top. The arms must be parked out of the picture."""
+    pin = _pinpipe()
+    if pin is None:
+        raise HTTPException(409, "the pin pipeline is not connected (real mode with real.driver: pinpipe)")
+    try:
+        res = await pin.locate(req.query, req.height_mm)
+    except RuntimeError as e:
+        sim.log("error", f"pin locate: {e}")
+        return {"ok": False, "found": False, "error": str(e)}
+    sim.log("vision", f"pin locate '{req.query[:60]}': "
+                      + (f"({res['x_mm']}, {res['y_mm']}) mm, {res['confidence']}" if res["found"] else "not found"))
+    return {"ok": True, **res}
+
+
 @app.post("/api/skills/{name}")
 async def run_skill(name: str, req: SkillReq):
     global active_skills
@@ -397,6 +425,16 @@ async def run_skill(name: str, req: SkillReq):
     if sim.estop:
         raise HTTPException(423, "E-stop active")
     fn = getattr(skills, name)
+    # real.driver pinpipe: the arms it drives are moved by our pipeline (own IK + servo control, sim/pinpipe),
+    # not by the twin's planner. Arms it does not drive stay with the twin.
+    pin = _pinpipe()
+    if pin is not None:
+        arm = req.args.get("arm")
+        if name in pin.SKILLS and (arm in pin.links or (name == "check_pair" and pin.links)):
+            fn = getattr(pin, f"skill_{name}")
+        elif arm in pin.links:
+            return {"ok": False, "error": f"{name} is not available for {arm}: the pin pipeline drives this arm "
+                                          f"(it offers {', '.join(pin.SKILLS)})"}
     sim.log("skill", f"{name} {json.dumps(req.args)[:120]}")
     active_skills += 1
     try:
