@@ -1,0 +1,773 @@
+{
+ "id": "automation_hat",
+ "name": "Pimoroni Automation HAT on Raspberry Pi",
+ "size": [
+  65.0,
+  56.0
+ ],
+ "thickness": 1.6,
+ "soldermask": "#0c0c0e",
+ "silk": "#f4f4f0",
+ "finish": "gold",
+ "stack_below": 12.4,
+ "ground_clip": "T1.10",
+ "components": [
+  {
+   "ref": "T1",
+   "type": "terminal_block",
+   "pos": [
+    24.75,
+    52.2
+   ],
+   "rot": 0,
+   "pins": 13,
+   "pitch": 3.5,
+   "color": "#121214",
+   "labels": [
+    "NC",
+    "COM",
+    "NO",
+    "NC",
+    "COM",
+    "NO",
+    "NC",
+    "COM",
+    "NO",
+    "GND",
+    "GND",
+    "5V",
+    "5V"
+   ],
+   "nets": [
+    "RELAY1_NC",
+    "RELAY1_COM",
+    "RELAY1_NO",
+    "RELAY2_NC",
+    "RELAY2_COM",
+    "RELAY2_NO",
+    "RELAY3_NC",
+    "RELAY3_COM",
+    "RELAY3_NO",
+    "GND",
+    "GND",
+    "5V",
+    "5V"
+   ],
+   "names": [
+    "RELAY 1 NC",
+    "RELAY 1 COM",
+    "RELAY 1 NO",
+    "RELAY 2 NC",
+    "RELAY 2 COM",
+    "RELAY 2 NO",
+    "RELAY 3 NC",
+    "RELAY 3 COM",
+    "RELAY 3 NO",
+    "GND",
+    "GND",
+    "5V",
+    "5V"
+   ],
+   "label_side": "below"
+  },
+  {
+   "ref": "T2",
+   "type": "terminal_block",
+   "pos": [
+    61.2,
+    34.75
+   ],
+   "rot": -90,
+   "pins": 11,
+   "pitch": 3.5,
+   "color": "#121214",
+   "labels": [
+    "1",
+    "2",
+    "3",
+    "GND",
+    "1",
+    "2",
+    "3",
+    "GND",
+    "1",
+    "2",
+    "3"
+   ],
+   "nets": [
+    "OUT1",
+    "OUT2",
+    "OUT3",
+    "GND",
+    "IN1",
+    "IN2",
+    "IN3",
+    "GND",
+    "ADC1",
+    "ADC2",
+    "ADC3"
+   ],
+   "names": [
+    "OUTPUT 1",
+    "OUTPUT 2",
+    "OUTPUT 3",
+    "GND",
+    "INPUT 1",
+    "INPUT 2",
+    "INPUT 3",
+    "GND",
+    "ADC 1",
+    "ADC 2",
+    "ADC 3"
+   ],
+   "label_side": "below"
+  },
+  {
+   "ref": "K1",
+   "type": "relay",
+   "pos": [
+    9.5,
+    33.5
+   ],
+   "rot": 0,
+   "size": [
+    7.5,
+    15.0,
+    9.4
+   ],
+   "color": "#e9e2cf",
+   "label": "RELAY 1",
+   "channel": "relay.one"
+  },
+  {
+   "ref": "LEDK1",
+   "type": "led",
+   "pos": [
+    9.5,
+    44.3
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ff3b30",
+   "label": "R1",
+   "lit": false,
+   "channel": "relay.one"
+  },
+  {
+   "ref": "K2",
+   "type": "relay",
+   "pos": [
+    19.5,
+    33.5
+   ],
+   "rot": 0,
+   "size": [
+    7.5,
+    15.0,
+    9.4
+   ],
+   "color": "#e9e2cf",
+   "label": "RELAY 2",
+   "channel": "relay.two"
+  },
+  {
+   "ref": "LEDK2",
+   "type": "led",
+   "pos": [
+    19.5,
+    44.3
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ff3b30",
+   "label": "R2",
+   "lit": false,
+   "channel": "relay.two"
+  },
+  {
+   "ref": "K3",
+   "type": "relay",
+   "pos": [
+    29.5,
+    33.5
+   ],
+   "rot": 0,
+   "size": [
+    7.5,
+    15.0,
+    9.4
+   ],
+   "color": "#e9e2cf",
+   "label": "RELAY 3",
+   "channel": "relay.three"
+  },
+  {
+   "ref": "LEDK3",
+   "type": "led",
+   "pos": [
+    29.5,
+    44.3
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ff3b30",
+   "label": "R3",
+   "lit": false,
+   "channel": "relay.three"
+  },
+  {
+   "ref": "LED1",
+   "type": "led",
+   "pos": [
+    4.2,
+    9.0
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#2cff5a",
+   "label": "POWER",
+   "lit": true
+  },
+  {
+   "ref": "LED2",
+   "type": "led",
+   "pos": [
+    4.2,
+    13.2
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#3aa0ff",
+   "label": "COMMS",
+   "lit": true
+  },
+  {
+   "ref": "LED3",
+   "type": "led",
+   "pos": [
+    4.2,
+    17.4
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ff3b30",
+   "label": "WARN",
+   "lit": false
+  },
+  {
+   "ref": "LEDOUT1",
+   "type": "led",
+   "pos": [
+    54.6,
+    52.25
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ffd23a",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDIN1",
+   "type": "led",
+   "pos": [
+    54.6,
+    38.25
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#2cff5a",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDADC1",
+   "type": "led",
+   "pos": [
+    54.6,
+    24.25
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#3aa0ff",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDOUT2",
+   "type": "led",
+   "pos": [
+    54.6,
+    48.75
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ffd23a",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDIN2",
+   "type": "led",
+   "pos": [
+    54.6,
+    34.75
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#2cff5a",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDADC2",
+   "type": "led",
+   "pos": [
+    54.6,
+    20.75
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#3aa0ff",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDOUT3",
+   "type": "led",
+   "pos": [
+    54.6,
+    45.25
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#ffd23a",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDIN3",
+   "type": "led",
+   "pos": [
+    54.6,
+    31.25
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#2cff5a",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "LEDADC3",
+   "type": "led",
+   "pos": [
+    54.6,
+    17.25
+   ],
+   "rot": 0,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#3aa0ff",
+   "label": "",
+   "lit": false
+  },
+  {
+   "ref": "U1",
+   "type": "ic",
+   "style": "soic",
+   "pos": [
+    43.5,
+    30.0
+   ],
+   "rot": 90,
+   "size": [
+    9.9,
+    3.9,
+    1.6
+   ],
+   "pins": 16,
+   "label": "ULN2003A"
+  },
+  {
+   "ref": "U2",
+   "type": "ic",
+   "style": "soic",
+   "pos": [
+    43.5,
+    20.5
+   ],
+   "rot": 0,
+   "size": [
+    5.0,
+    4.4,
+    1.1
+   ],
+   "pins": 10,
+   "label": "ADS1015"
+  },
+  {
+   "ref": "U3",
+   "type": "ic",
+   "style": "soic",
+   "pos": [
+    33.0,
+    20.5
+   ],
+   "rot": 0,
+   "size": [
+    4.0,
+    4.0,
+    0.9
+   ],
+   "pins": 24,
+   "label": "SN3218"
+  },
+  {
+   "ref": "H1",
+   "type": "mounting_hole",
+   "pos": [
+    3.5,
+    3.5
+   ],
+   "radius": 1.4
+  },
+  {
+   "ref": "H2",
+   "type": "mounting_hole",
+   "pos": [
+    61.5,
+    3.5
+   ],
+   "radius": 1.4
+  },
+  {
+   "ref": "H3",
+   "type": "mounting_hole",
+   "pos": [
+    3.5,
+    52.5
+   ],
+   "radius": 1.4
+  },
+  {
+   "ref": "H4",
+   "type": "mounting_hole",
+   "pos": [
+    61.5,
+    11.0
+   ],
+   "radius": 1.4
+  },
+  {
+   "ref": "PI",
+   "type": "pi_pcb",
+   "pos": [
+    42.5,
+    28.0
+   ],
+   "rot": 0,
+   "size": [
+    85.0,
+    56.0,
+    1.4
+   ],
+   "z0": -14.0,
+   "color": "#1f6b3a",
+   "label": "Raspberry Pi"
+  },
+  {
+   "ref": "PIHDR",
+   "type": "stack_header",
+   "pos": [
+    32.5,
+    3.5
+   ],
+   "rot": 0,
+   "size": [
+    51.0,
+    5.1,
+    11.0
+   ],
+   "z0": -12.6,
+   "color": "#141414"
+  },
+  {
+   "ref": "PIUSB1",
+   "type": "usb_a_stack",
+   "pos": [
+    79.25,
+    47.0
+   ],
+   "rot": 0,
+   "size": [
+    17.5,
+    13.3,
+    16.0
+   ],
+   "z0": -12.6,
+   "color": "#c9cacc"
+  },
+  {
+   "ref": "PIUSB2",
+   "type": "usb_a_stack",
+   "pos": [
+    79.25,
+    29.0
+   ],
+   "rot": 0,
+   "size": [
+    17.5,
+    13.3,
+    16.0
+   ],
+   "z0": -12.6,
+   "color": "#c9cacc"
+  },
+  {
+   "ref": "PIETH",
+   "type": "ethernet_jack",
+   "pos": [
+    77.5,
+    10.25
+   ],
+   "rot": 0,
+   "size": [
+    21.0,
+    16.0,
+    13.5
+   ],
+   "z0": -12.6,
+   "color": "#c9cacc"
+  }
+ ],
+ "jumpers": [
+  {
+   "from": "T1.12",
+   "to": "T1.3",
+   "color": "#c41e1e",
+   "note": "5V -> RELAY 1 NO"
+  },
+  {
+   "from": "T1.11",
+   "to": "T1.1",
+   "color": "#1a1a1a",
+   "note": "GND -> RELAY 1 NC"
+  }
+ ],
+ "silkscreen": [
+  {
+   "text": "AUTOMATION HAT",
+   "pos": [
+    40.0,
+    9.5
+   ],
+   "size": 3.4
+  },
+  {
+   "text": "RELAYS 24V 2A MAX",
+   "pos": [
+    17.0,
+    24.0
+   ],
+   "size": 1.3
+  },
+  {
+   "text": "1",
+   "pos": [
+    9.5,
+    42.0
+   ],
+   "size": 1.6
+  },
+  {
+   "text": "2",
+   "pos": [
+    19.5,
+    42.0
+   ],
+   "size": 1.6
+  },
+  {
+   "text": "3",
+   "pos": [
+    29.5,
+    42.0
+   ],
+   "size": 1.6
+  },
+  {
+   "text": "POWER",
+   "pos": [
+    10.0,
+    9.0
+   ],
+   "size": 1.3
+  },
+  {
+   "text": "COMMS",
+   "pos": [
+    10.0,
+    13.2
+   ],
+   "size": 1.3
+  },
+  {
+   "text": "WARN",
+   "pos": [
+    10.0,
+    17.4
+   ],
+   "size": 1.3
+  },
+  {
+   "text": "OUTPUT",
+   "pos": [
+    50.0,
+    48.75
+   ],
+   "size": 1.2,
+   "rot": 90
+  },
+  {
+   "text": "INPUT",
+   "pos": [
+    50.0,
+    34.75
+   ],
+   "size": 1.2,
+   "rot": 90
+  },
+  {
+   "text": "ADC",
+   "pos": [
+    50.0,
+    20.75
+   ],
+   "size": 1.2,
+   "rot": 90
+  }
+ ],
+ "nets": {
+  "GND": {
+   "type": "dc",
+   "v": 0.0
+  },
+  "5V": {
+   "type": "dc",
+   "v": 5.08,
+   "noise": 0.004
+  },
+  "RELAY1_NO": {
+   "type": "dc",
+   "v": 5.08,
+   "noise": 0.004
+  },
+  "RELAY1_NC": {
+   "type": "dc",
+   "v": 0.0
+  },
+  "RELAY1_COM": {
+   "type": "dut",
+   "channel": "relay.one",
+   "high": 5.08,
+   "low": 0.0
+  }
+ },
+ "dut": {
+  "name": "relay_blink.py",
+  "firmware": "relay_blink.py",
+  "language": "python",
+  "target": "Raspberry Pi + Pimoroni Automation HAT",
+  "spec": {
+   "text": "Relay 1 switches every 1.0 s (1 s on, 1 s off).",
+   "checks": [
+    {
+     "net": "RELAY1_COM",
+     "label": "Relay 1 toggle interval",
+     "quantity": "toggle_interval",
+     "nominal": 1.0,
+     "min": 0.85,
+     "max": 1.15,
+     "unit": "s"
+    },
+    {
+     "net": "RELAY1_COM",
+     "label": "Relay 1 closed level",
+     "quantity": "vmax",
+     "nominal": 5.0,
+     "min": 4.5,
+     "max": 5.5,
+     "unit": "V"
+    }
+   ]
+  },
+  "doc": "Pimoroni Automation HAT (black 65 x 56 mm board) plugged onto a Raspberry Pi (green board underneath; its USB and Ethernet sockets stick out on one short side).\nAll test points are the screw heads of the black 3.5 mm screw terminal blocks. Seen from above with the white 'AUTOMATION HAT' lettering readable at the bottom edge:\n- Long terminal strip along the top edge, 13 terminals, left to right: RELAY 1 NC, RELAY 1 COM, RELAY 1 NO, RELAY 2 NC, RELAY 2 COM, RELAY 2 NO, RELAY 3 NC, RELAY 3 COM, RELAY 3 NO, GND, GND, 5V, 5V. The white labels (NC COM NO ... GND GND 5V 5V) are printed just below the strip. The three cream-white relays sit below the first nine terminals, relay 1 on the left.\n- Short terminal strip along the right edge, 11 terminals, top to bottom: OUTPUT 1, 2, 3, GND, INPUT 1, 2, 3, GND, ADC 1, 2, 3.\nRelay contacts are floating (not connected to the Pi). For the relay 1 test two jumper wires are installed: 5V -> RELAY 1 NO and GND -> RELAY 1 NC. RELAY 1 COM then reads about 5 V while relay 1 is energised (COM-NO closed) and 0 V while it is released (COM-NC closed).\nMeasure RELAY 1 COM against one of the GND terminals. Good GND references: the two GND terminals on the long strip (terminals 10 and 11), or the GND terminals on the short strip.\nRelay 1 is driven by GPIO 13, relay 2 by GPIO 19, relay 3 by GPIO 16 (python: automationhat.relay.one / .two / .three).",
+  "setup": [
+   "Jumper 5V -> RELAY 1 NO",
+   "Jumper GND -> RELAY 1 NC",
+   "Red probe: RELAY 1 COM",
+   "Black probe: a GND terminal",
+   "Multimeter: DC V (Extech EX330: press RANGE once to lock the range, autorange is slow)"
+  ]
+ }
+}

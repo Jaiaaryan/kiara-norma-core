@@ -1,0 +1,368 @@
+{
+ "id": "power_board",
+ "name": "12V to 5V/3V3 buck converter board (rev B)",
+ "size": [
+  60.0,
+  45.0
+ ],
+ "thickness": 1.6,
+ "soldermask": "#1d6a3b",
+ "silk": "#f4f4f0",
+ "finish": "hasl",
+ "ground_clip": "TP6",
+ "components": [
+  {
+   "ref": "J1",
+   "type": "terminal_block",
+   "pos": [
+    5.5,
+    22.5
+   ],
+   "rot": 90,
+   "size": [
+    10.2,
+    7.6,
+    10.0
+   ],
+   "pins": 2,
+   "labels": [
+    "+12V",
+    "GND"
+   ],
+   "color": "#2f8a3c"
+  },
+  {
+   "ref": "U1",
+   "type": "ic",
+   "style": "soic",
+   "pos": [
+    21.0,
+    25.5
+   ],
+   "rot": 90,
+   "size": [
+    4.9,
+    3.9,
+    1.5
+   ],
+   "pins": 8,
+   "label": "MP2359"
+  },
+  {
+   "ref": "L1",
+   "type": "inductor",
+   "pos": [
+    32.0,
+    30.0
+   ],
+   "rot": 0,
+   "size": [
+    12.0,
+    12.0,
+    6.0
+   ],
+   "label": "4R7"
+  },
+  {
+   "ref": "C1",
+   "type": "cap_elec",
+   "pos": [
+    15.0,
+    37.0
+   ],
+   "radius": 4.0,
+   "height": 10.5,
+   "color": "#1f3f8f",
+   "label": "100u 25V"
+  },
+  {
+   "ref": "C2",
+   "type": "cap_elec",
+   "pos": [
+    45.0,
+    37.0
+   ],
+   "radius": 4.0,
+   "height": 10.5,
+   "color": "#1f3f8f",
+   "label": "220u 10V"
+  },
+  {
+   "ref": "C3",
+   "type": "smd",
+   "pos": [
+    16.0,
+    27.0
+   ],
+   "rot": 90,
+   "size": [
+    3.2,
+    1.6,
+    1.6
+   ],
+   "color": "#b39a72"
+  },
+  {
+   "ref": "C4",
+   "type": "smd",
+   "pos": [
+    40.5,
+    25.0
+   ],
+   "rot": 90,
+   "size": [
+    3.2,
+    1.6,
+    1.6
+   ],
+   "color": "#b39a72"
+  },
+  {
+   "ref": "D1",
+   "type": "ic",
+   "style": "sma",
+   "pos": [
+    24.0,
+    15.5
+   ],
+   "rot": 0,
+   "size": [
+    4.3,
+    2.6,
+    2.1
+   ],
+   "pins": 2,
+   "label": "SS34"
+  },
+  {
+   "ref": "U2",
+   "type": "ic",
+   "style": "sot223",
+   "pos": [
+    46.0,
+    18.0
+   ],
+   "rot": 0,
+   "size": [
+    6.5,
+    3.5,
+    1.8
+   ],
+   "pins": 4,
+   "label": "AMS1117-3.3"
+  },
+  {
+   "ref": "R1",
+   "type": "smd",
+   "pos": [
+    28.0,
+    22.0
+   ],
+   "rot": 0,
+   "size": [
+    2.0,
+    1.25,
+    0.5
+   ],
+   "color": "#1d1d1d"
+  },
+  {
+   "ref": "R2",
+   "type": "smd",
+   "pos": [
+    28.0,
+    19.5
+   ],
+   "rot": 0,
+   "size": [
+    2.0,
+    1.25,
+    0.5
+   ],
+   "color": "#1d1d1d"
+  },
+  {
+   "ref": "LED1",
+   "type": "led",
+   "pos": [
+    53.5,
+    40.0
+   ],
+   "rot": 0,
+   "size": [
+    2.0,
+    1.25,
+    0.8
+   ],
+   "color": "#2cff5a",
+   "label": "PWR",
+   "lit": true
+  },
+  {
+   "ref": "TP1",
+   "type": "testpoint",
+   "style": "loop",
+   "pos": [
+    12.0,
+    9.0
+   ],
+   "net": "VIN",
+   "label": "VIN",
+   "color": "#d32020"
+  },
+  {
+   "ref": "TP2",
+   "type": "testpoint",
+   "style": "loop",
+   "pos": [
+    33.0,
+    17.5
+   ],
+   "net": "SW",
+   "label": "SW",
+   "color": "#f2c200"
+  },
+  {
+   "ref": "TP3",
+   "type": "testpoint",
+   "style": "loop",
+   "pos": [
+    53.0,
+    30.0
+   ],
+   "net": "5V0",
+   "label": "5V0",
+   "color": "#d32020"
+  },
+  {
+   "ref": "TP4",
+   "type": "testpoint",
+   "style": "pad",
+   "pos": [
+    54.0,
+    9.0
+   ],
+   "net": "3V3",
+   "label": "3V3"
+  },
+  {
+   "ref": "TP5",
+   "type": "testpoint",
+   "style": "loop",
+   "pos": [
+    55.0,
+    21.0
+   ],
+   "net": "GND",
+   "label": "GND",
+   "color": "#151515"
+  },
+  {
+   "ref": "TP6",
+   "type": "testpoint",
+   "style": "loop",
+   "pos": [
+    7.0,
+    40.0
+   ],
+   "net": "GND",
+   "label": "GND",
+   "color": "#151515"
+  },
+  {
+   "ref": "TP7",
+   "type": "testpoint",
+   "style": "pad",
+   "pos": [
+    30.0,
+    5.0
+   ],
+   "net": "PG",
+   "label": "PG"
+  },
+  {
+   "ref": "H1",
+   "type": "mounting_hole",
+   "pos": [
+    3.5,
+    3.5
+   ],
+   "radius": 1.6
+  },
+  {
+   "ref": "H2",
+   "type": "mounting_hole",
+   "pos": [
+    56.5,
+    3.5
+   ],
+   "radius": 1.6
+  },
+  {
+   "ref": "H3",
+   "type": "mounting_hole",
+   "pos": [
+    3.5,
+    41.5
+   ],
+   "radius": 1.6
+  },
+  {
+   "ref": "H4",
+   "type": "mounting_hole",
+   "pos": [
+    56.5,
+    41.5
+   ],
+   "radius": 1.6
+  }
+ ],
+ "silkscreen": [
+  {
+   "text": "BUCK 12V > 5V / 3V3   rev B",
+   "pos": [
+    30.0,
+    43.0
+   ],
+   "size": 1.7
+  },
+  {
+   "text": "IN 7-24V",
+   "pos": [
+    5.5,
+    31.0
+   ],
+   "size": 1.4
+  }
+ ],
+ "nets": {
+  "GND": {
+   "type": "dc",
+   "v": 0.0
+  },
+  "VIN": {
+   "type": "dc",
+   "v": 12.03
+  },
+  "SW": {
+   "type": "pwm",
+   "freq": 500000,
+   "duty": 0.42,
+   "high": 12.0,
+   "low": -0.45
+  },
+  "5V0": {
+   "type": "dc",
+   "v": 4.62,
+   "noise": 0.012
+  },
+  "3V3": {
+   "type": "dc",
+   "v": 3.29
+  },
+  "PG": {
+   "type": "dc",
+   "v": 0.02
+  }
+ }
+}

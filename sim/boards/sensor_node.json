@@ -1,0 +1,294 @@
+{
+ "id": "sensor_node",
+ "name": "ESP32 IoT sensor node",
+ "size": [
+  52.0,
+  30.0
+ ],
+ "thickness": 1.6,
+ "soldermask": "#141414",
+ "silk": "#f2f2f2",
+ "finish": "enig",
+ "ground_clip": "J1.2",
+ "components": [
+  {
+   "ref": "J1",
+   "type": "header",
+   "gender": "male",
+   "pos": [
+    25.0,
+    27.46
+   ],
+   "rot": 0,
+   "pins": 8,
+   "labels": [
+    "3V3",
+    "GND",
+    "SDA",
+    "SCL",
+    "IO4",
+    "IO5",
+    "TX",
+    "RX"
+   ],
+   "nets": [
+    "3V3",
+    "GND",
+    "SDA",
+    "SCL",
+    "IO4",
+    "IO5",
+    "TX",
+    "RX"
+   ],
+   "label_side": "below"
+  },
+  {
+   "ref": "U1",
+   "type": "module",
+   "pos": [
+    36.5,
+    12.5
+   ],
+   "rot": 0,
+   "size": [
+    25.5,
+    18.0,
+    3.1
+   ],
+   "label": "ESP32-WROOM-32E"
+  },
+  {
+   "ref": "USB1",
+   "type": "usb_c",
+   "pos": [
+    3.6,
+    12.0
+   ],
+   "rot": 0,
+   "size": [
+    7.4,
+    9.0,
+    3.2
+   ]
+  },
+  {
+   "ref": "U2",
+   "type": "ic",
+   "style": "sot23",
+   "pos": [
+    13.0,
+    19.0
+   ],
+   "rot": 0,
+   "size": [
+    2.9,
+    1.6,
+    1.1
+   ],
+   "pins": 5,
+   "label": "LDO"
+  },
+  {
+   "ref": "U3",
+   "type": "ic",
+   "style": "lga",
+   "pos": [
+    13.5,
+    6.0
+   ],
+   "rot": 0,
+   "size": [
+    2.5,
+    2.5,
+    0.93
+   ],
+   "pins": 8,
+   "label": ""
+  },
+  {
+   "ref": "SW1",
+   "type": "button",
+   "pos": [
+    19.5,
+    12.0
+   ],
+   "rot": 0,
+   "size": [
+    4.0,
+    3.0,
+    2.0
+   ],
+   "label": "BOOT"
+  },
+  {
+   "ref": "LED1",
+   "type": "led",
+   "pos": [
+    11.5,
+    12.5
+   ],
+   "rot": 90,
+   "size": [
+    1.6,
+    0.8,
+    0.6
+   ],
+   "color": "#33a1ff",
+   "label": "STAT",
+   "lit": true
+  },
+  {
+   "ref": "C1",
+   "type": "smd",
+   "pos": [
+    16.5,
+    19.0
+   ],
+   "rot": 90,
+   "size": [
+    2.0,
+    1.25,
+    1.25
+   ],
+   "color": "#b39a72"
+  },
+  {
+   "ref": "C2",
+   "type": "smd",
+   "pos": [
+    9.5,
+    19.0
+   ],
+   "rot": 90,
+   "size": [
+    2.0,
+    1.25,
+    1.25
+   ],
+   "color": "#b39a72"
+  },
+  {
+   "ref": "TP1",
+   "type": "testpoint",
+   "style": "pad",
+   "pos": [
+    9.0,
+    4.0
+   ],
+   "net": "VBUS",
+   "label": "VBUS"
+  },
+  {
+   "ref": "TP2",
+   "type": "testpoint",
+   "style": "pad",
+   "pos": [
+    18.0,
+    4.0
+   ],
+   "net": "EN",
+   "label": "EN"
+  },
+  {
+   "ref": "TP3",
+   "type": "testpoint",
+   "style": "pad",
+   "pos": [
+    21.5,
+    7.5
+   ],
+   "net": "ADC",
+   "label": "ADC"
+  },
+  {
+   "ref": "H1",
+   "type": "mounting_hole",
+   "pos": [
+    2.6,
+    27.4
+   ],
+   "radius": 1.2
+  },
+  {
+   "ref": "H2",
+   "type": "mounting_hole",
+   "pos": [
+    49.4,
+    27.4
+   ],
+   "radius": 1.2
+  },
+  {
+   "ref": "H3",
+   "type": "mounting_hole",
+   "pos": [
+    49.4,
+    2.6
+   ],
+   "radius": 1.2
+  }
+ ],
+ "silkscreen": [
+  {
+   "text": "SENSE-NODE v1.2",
+   "pos": [
+    36.5,
+    23.0
+   ],
+   "size": 1.6
+  }
+ ],
+ "nets": {
+  "GND": {
+   "type": "dc",
+   "v": 0.0
+  },
+  "3V3": {
+   "type": "dc",
+   "v": 3.3
+  },
+  "VBUS": {
+   "type": "dc",
+   "v": 5.08
+  },
+  "EN": {
+   "type": "dc",
+   "v": 3.3
+  },
+  "SDA": {
+   "type": "dc",
+   "v": 3.3
+  },
+  "SCL": {
+   "type": "dc",
+   "v": 3.3
+  },
+  "IO4": {
+   "type": "pwm",
+   "freq": 50,
+   "duty": 0.075,
+   "high": 3.3
+  },
+  "IO5": {
+   "type": "pwm",
+   "freq": 20000,
+   "duty": 0.7,
+   "high": 3.3
+  },
+  "TX": {
+   "type": "dc",
+   "v": 3.3
+  },
+  "RX": {
+   "type": "dc",
+   "v": 3.3
+  },
+  "ADC": {
+   "type": "sine",
+   "freq": 2,
+   "amp": 0.4,
+   "offset": 1.2
+  }
+ }
+}

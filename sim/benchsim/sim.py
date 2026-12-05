@@ -1,0 +1,462 @@
+"""The live digital twin: MuJoCo physics thread + arm controllers + electrical state.
+
+Sim mode:  trajectories drive MuJoCo position actuators; contacts/electrics come from physics.
+Real mode: the same trajectories are streamed to the Feetech servos (hardware.py); the twin mirrors
+           the commanded (or read-back) joint positions; instruments are read via SCPI if configured.
+"""
+from __future__ import annotations
+
+import math
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+
+import mujoco
+import numpy as np
+
+from . import electrical
+from .dut import Dut
+from .kinematics import Planning
+from .scene import ARM_JOINTS, DEFAULT_BENCH, compile_scene, load_bench, set_home
+from .trajectory import JointTrajectory
+
+
+@dataclass
+class Guard:
+    """Guarded move: stop `press_time` after the probe's contact switch trips (sprung collet compressed)."""
+    arm: str
+    press_time: float
+    triggered_at: float | None = None
+
+
+@dataclass
+class ArmController:
+    name: str
+    qadr: np.ndarray
+    dadr: np.ndarray
+    act: np.ndarray
+    hold: np.ndarray
+    traj: JointTrajectory | None = None
+    tau: float = 0.0                 # trajectory time (advances with dt * override)
+    end_tau: float | None = None
+    guard: Guard | None = None
+    done: threading.Event = field(default_factory=threading.Event)
+    busy: str = ""                   # current skill label
+
+    def command(self) -> np.ndarray:
+        if self.traj is None:
+            return self.hold
+        return self.traj.sample(self.tau)
+
+
+class Simulator:
+    def __init__(self, cfg: dict | None = None, bench: str | None = None):
+        self.cfg = cfg or load_bench(bench or os.environ.get("BENCH") or DEFAULT_BENCH)
+        self.lock = threading.RLock()
+        self.plan_lock = threading.Lock()
+        self.mode = "sim"
+        self.override = 0.6
+        self.estop = False
+        self.dmm = electrical.Dmm(self._dmm_style())
+        self.scope = electrical.Scope()
+        self.dut = Dut()
+        self.ground_fault: dict | None = None
+        self.scene_version = 0
+        self.running = False
+        self.hw = None  # hardware bridge (real mode)
+        self.events: list[dict] = []
+        self.load()
+
+    # ------------------------------------------------------------------ setup
+    def _dmm_style(self) -> str:
+        return "ex330" if self.cfg["instruments"].get("dmm", {}).get("kind") == "handheld_dmm" else "bench"
+
+    @property
+    def has_scope(self) -> bool:
+        return "scope" in self.cfg["instruments"]
+
+    def load_bench(self, bench_id: str):
+        """Swap the whole bench profile (sim/config/<file>.yaml with bench.id == bench_id). Arms come up at home."""
+        cfg = load_bench(bench_id)
+        with self.lock:
+            self.cfg = cfg
+            mode = self.dmm.mode
+            self.dmm = electrical.Dmm(self._dmm_style())
+            self.dmm.mode = mode
+            self.scope = electrical.Scope()
+            self.ground_fault = None
+            self.load()
+        self.log("scene", f"bench -> {bench_id}")
+
+    def load(self, board_id: str | None = None, offset: list[float] | None = None, yaw_deg: float | None = None):
+        with self.lock:
+            if board_id or offset is not None or yaw_deg is not None:
+                b = dict(self.cfg["board"])
+                if board_id:
+                    b["id"] = board_id
+                if offset is not None:
+                    b["offset"] = offset
+                if yaw_deg is not None:
+                    b["yaw_deg"] = yaw_deg
+                self.cfg = {**self.cfg, "board": b}
+            sb, model = compile_scene(self.cfg)
+            self.sb, self.model = sb, model
+            self.meta = sb.meta
+            self.board = sb.board
+            self.data = mujoco.MjData(model)
+            set_home(model, self.data, self.cfg)
+            mujoco.mj_forward(model, self.data)
+            m = model
+            self.ctrl: dict[str, ArmController] = {}
+            for a in sb.arm_names:
+                jids = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{a}/{j}") for j in ARM_JOINTS]
+                acts = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{a}/act{i + 1}") for i in range(7)]
+                qadr = np.array([m.jnt_qposadr[j] for j in jids])
+                c = ArmController(a, qadr, np.array([m.jnt_dofadr[j] for j in jids]), np.array(acts),
+                                  self.data.qpos[qadr].copy())
+                c.done.set()
+                self.ctrl[a] = c
+            self.tip_geom = {a: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{a}/probe_tip") for a in sb.arm_names}
+            self.slide_qadr = {a: int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{a}/probe_slide")])
+                               for a in sb.arm_names}
+            self.tcp_site = {a: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"{a}/tcp") for a in sb.arm_names}
+            self.needle_site = {a: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"{a}/needle") for a in sb.arm_names}
+            self.bite_site = {a: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, f"{a}/bite_anchor") for a in sb.arm_names}
+            self.bite_eq = {a: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_EQUALITY, f"{a}/bite") for a in sb.arm_names}
+            self.pad_geoms = {}
+            for g in range(m.ngeom):
+                n = m.geom(g).name
+                if n.startswith("pad:"):
+                    pid = n[4:]
+                    pad = next(p for p in self.board["pads"] if p["id"] == pid)
+                    self.pad_geoms[g] = pad
+            self.pad_sites = []   # (site id, pad) - electrical contact is judged by where the needle point is
+            for i in range(m.nsite):
+                n = m.site(i).name
+                if n.startswith("padsite:"):
+                    self.pad_sites.append((i, next(p for p in self.board["pads"] if p["id"] == n[8:])))
+            self.cable_geoms = np.array([g for g in range(m.ngeom) if m.geom_contype[g] == 4])
+            self.cable_set = set(int(g) for g in self.cable_geoms)
+            self.arm_geoms = {a: np.array([g for g in range(m.ngeom) if m.geom(g).name.startswith(f"{a}/")
+                                           and m.geom_contype[g] == 2]) for a in sb.arm_names}
+            self.env_geoms = np.array([g for g in range(m.ngeom) if m.geom_contype[g] == 1])
+            self.tool_of = {a["name"]: self.cfg["tools"][a["tool"]] for a in self.cfg["arms"]}
+            self.role_arm = {t["role"]: a for a, t in self.tool_of.items()}   # signal -> leader, reference -> follower
+            # settle cables
+            for _ in range(300):
+                mujoco.mj_step(m, self.data)
+            # zero the contact sensors with the probes hanging free (like taring the hall sensor at power-up)
+            self.slide_rest = {a: float(self.data.qpos[q]) for a, q in self.slide_qadr.items()}
+            self._switch: dict[str, bool] = {}
+            self.sim_time0 = self.data.time
+            self.dut.load(self.board.get("dut"), self.data.time)   # power-on: the program starts from the top
+            mot = self.cfg["motion"]
+            self.planning = Planning(sb.xml, sb.arm_names, safety_margin=mot["safety_margin"], use_board_geometry=False)
+            self.set_keepout_from_board()
+            self.scene_version += 1
+            self.log("scene", f"loaded board {self.board['id']}")
+
+    def set_keepout_from_board(self, rect: dict | None = None):
+        """Planning keep-out box over the PCB. rect (from vision): {cx, cy, w, h, yaw_deg} in world metres."""
+        bm = self.meta["board"]
+        top = bm["top_z"]
+        kh = self.cfg["motion"]["keepout_height"]
+        if rect is None:
+            cx, cy = bm["pose"]["pos"][:2]
+            w, h = bm["size"][0] / 1000, bm["size"][1] / 1000
+            yaw = bm["pose"]["yaw_deg"]
+        else:
+            cx, cy, w, h, yaw = rect["cx"], rect["cy"], rect["w"], rect["h"], rect.get("yaw_deg", 0.0)
+        with self.plan_lock:
+            self.planning.set_keepout(np.array([cx, cy, top + kh / 2]), np.array([w / 2 + 0.002, h / 2 + 0.002, kh / 2]), yaw)
+        self.keepout = {"center": [cx, cy, top + kh / 2], "size": [w + 0.004, h + 0.004, kh], "yaw_deg": yaw}
+
+    def log(self, kind: str, msg: str, **kw):
+        e = {"t": time.time(), "kind": kind, "msg": msg, **kw}
+        self.events.append(e)
+        self.events = self.events[-200:]
+
+    # ------------------------------------------------------------------ physics loop
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self.thread = threading.Thread(target=self._loop, daemon=True, name="physics")
+        self.thread.start()
+
+    def stop(self):
+        self.running = False
+
+    def _loop(self):
+        dt = self.model.opt.timestep
+        last = time.perf_counter()
+        acc = 0.0
+        while self.running:
+            now = time.perf_counter()
+            acc += now - last
+            last = now
+            n = min(int(acc / dt), 40)
+            if n > 0:
+                acc -= n * dt
+                with self.lock:
+                    dt = self.model.opt.timestep
+                    for _ in range(n):
+                        self._step(dt)
+                if acc > 0.2:  # can't keep up -> drop time instead of spiralling
+                    acc = 0.0
+            if self.mode == "real" and self.hw is not None:
+                self._hw_sync()
+            time.sleep(0.001)
+
+    def _step(self, dt: float):
+        d, m = self.data, self.model
+        speed = 0.0 if self.estop else self.override
+        for c in self.ctrl.values():
+            if c.traj is not None:
+                c.tau += dt * speed
+                end = c.end_tau if c.end_tau is not None else c.traj.duration
+                if c.guard is not None and c.guard.triggered_at is None and self.probe_switch(c.name):
+                    c.guard.triggered_at = c.tau
+                    c.end_tau = min(c.traj.duration, c.tau + c.guard.press_time)
+                    end = c.end_tau
+                if c.tau >= end:
+                    c.hold = c.traj.sample(end).copy()
+                    c.traj = None
+                    c.end_tau = None
+                    c.done.set()
+            q = c.command()
+            if self.mode == "real":
+                d.qpos[c.qadr] = q          # twin mirrors the commanded pose kinematically
+                d.qvel[c.dadr] = 0
+            d.ctrl[c.act] = q
+        mujoco.mj_step(m, d)
+        self._bite()
+
+    def _bite(self):
+        """Pin the needle point while the switch is on and the tip touches something; release when it opens."""
+        d = self.data
+        for a, e in self.bite_eq.items():
+            on = self.probe_switch(a)
+            if d.eq_active[e]:
+                if not on:
+                    d.eq_active[e] = 0
+            elif on and self._tip_touching(a):
+                self.model.site_pos[self.bite_site[a]] = d.site_xpos[self.needle_site[a]]
+                d.eq_active[e] = 1
+
+    def _tip_touching(self, arm: str) -> bool:
+        d, tip = self.data, self.tip_geom[arm]
+        for i in range(d.ncon):
+            g1, g2 = d.contact.geom1[i], d.contact.geom2[i]
+            if (g1 == tip or g2 == tip) and (g2 if g1 == tip else g1) not in self.cable_set:
+                return True
+        return False
+
+    # ------------------------------------------------------------------ probe contact sensing
+    def probe_compression(self, arm: str) -> float:
+        return float(self.data.qpos[self.slide_qadr[arm]]) - self.slide_rest[arm]
+
+    def probe_switch(self, arm: str) -> bool:
+        """Hall switch with hysteresis: operates at switch_at, releases below 40 % of it."""
+        comp = self.cfg["gripper"]["compliance"]
+        x = self.probe_compression(arm)
+        on = self._switch.get(arm, False)
+        on = x >= comp["switch_at"] if not on else x >= 0.4 * comp["switch_at"]
+        self._switch[arm] = on
+        return on
+
+    def probe_state(self, arm: str) -> dict:
+        comp = self.cfg["gripper"]["compliance"]
+        x = max(0.0, self.probe_compression(arm))
+        force = comp["preload_n"] + comp["rate_n_per_mm"] * x * 1000 if x > 5e-5 else 0.0
+        return {"compression_mm": round(x * 1000, 2), "force_n": round(force, 2), "switch": self.probe_switch(arm),
+                "role": self.tool_of[arm]["role"]}
+
+    # ------------------------------------------------------------------ control API (thread-safe)
+    def arm_q(self, arm: str) -> np.ndarray:
+        with self.lock:
+            c = self.ctrl[arm]
+            return c.command().copy()
+
+    def all_q(self) -> dict[str, np.ndarray]:
+        with self.lock:
+            return {a: c.command().copy() for a, c in self.ctrl.items()}
+
+    def execute(self, arm: str, traj: JointTrajectory, guard: Guard | None = None, label: str = "") -> ArmController:
+        with self.lock:
+            c = self.ctrl[arm]
+            # start from the current command to avoid jumps
+            cur = c.command()
+            if np.max(np.abs(traj.q[0] - cur)) > 0.02:
+                self.log("warn", f"{arm}: trajectory start differs from current pose by "
+                                 f"{np.max(np.abs(traj.q[0] - cur)):.3f} rad")
+            c.traj = traj
+            c.tau = 0.0
+            c.end_tau = None
+            c.guard = guard
+            c.busy = label
+            c.done.clear()
+            return c
+
+    def halt(self, arm: str | None = None):
+        with self.lock:
+            for c in self.ctrl.values():
+                if arm and c.name != arm:
+                    continue
+                c.hold = c.command().copy()
+                c.traj = None
+                c.end_tau = None
+                c.done.set()
+
+    def wait(self, arm: str, timeout: float = 60.0) -> bool:
+        return self.ctrl[arm].done.wait(timeout)
+
+    def set_mode(self, mode: str):
+        if mode not in ("sim", "real"):
+            raise ValueError(mode)
+        if mode == "real":
+            from .hardware import HardwareBridge
+            if self.hw is None:
+                self.hw = HardwareBridge(self.cfg)
+            self.hw.connect()
+        elif self.hw is not None:
+            self.hw.disconnect()
+        self.mode = mode
+        self.log("mode", f"mode -> {mode}")
+
+    def _hw_sync(self):
+        now = time.perf_counter()
+        if now - getattr(self, "_hw_last", 0) < 0.02:
+            return
+        self._hw_last = now
+        try:
+            self.hw.send({a: self.arm_q(a) for a in self.ctrl})
+        except Exception as e:  # noqa: BLE001 - keep the loop alive
+            self.log("error", f"hardware: {e}")
+
+    # ------------------------------------------------------------------ state
+    def tcp(self, arm: str) -> tuple[np.ndarray, np.ndarray]:
+        with self.lock:
+            s = self.tcp_site[arm]
+            return self.data.site_xpos[s].copy(), self.data.site_xmat[s].reshape(3, 3).copy()
+
+    def needle_point(self, arm: str) -> np.ndarray:
+        """World position of the needle's point."""
+        return self.data.site_xpos[self.needle_site[arm]].copy()
+
+    def tip_contacts(self) -> dict[str, dict]:
+        """Which pad (copper) each needle is on right now (sim ground truth): something touches the tip (or the
+        collet is compressed) and the needle point is within the pad's copper."""
+        out = {}
+        d = self.data
+        g = d.contact.geom[: d.ncon] if d.ncon else np.zeros((0, 2), int)
+        for a, tip in self.tip_geom.items():
+            hit = np.where((g[:, 0] == tip) | (g[:, 1] == tip))[0]
+            info = {"touching": False, "pad": None, "net": None, "geom": None}
+            for i in hit:
+                other = int(g[i, 1] if g[i, 0] == tip else g[i, 0])
+                if other in self.cable_geoms:
+                    continue
+                info["touching"] = True
+                info["geom"] = self.model.geom(other).name
+            if info["touching"] or self.probe_compression(a) > 1e-4:
+                info["touching"] = True
+                p = self.needle_point(a)
+                best = None
+                for sid, pad in self.pad_sites:
+                    q = d.site_xpos[sid]
+                    dxy = float(np.hypot(p[0] - q[0], p[1] - q[1]))
+                    if dxy <= pad["r"] / 1000 + 0.00015 and abs(p[2] - q[2]) < 0.0008 and (best is None or dxy < best[0]):
+                        best = (dxy, pad)
+                if best:
+                    info.update(pad=best[1]["id"], net=best[1]["net"], offset_mm=round(best[0] * 1000, 2))
+            out[a] = info
+        return out
+
+    def measured_signal(self) -> tuple[dict | None, dict]:
+        """Signal between the red and the black probe (None = at least one probe not on copper)."""
+        contacts = self.tip_contacts()
+        nets = self.board["nets"]
+        sig_c = contacts.get(self.role_arm.get("signal"), {})
+        ref_c = contacts.get(self.role_arm.get("reference"), {})
+        sig = self._net(nets.get(sig_c.get("net"))) if sig_c.get("net") else None
+        ref = self._net(nets.get(ref_c.get("net"))) if ref_c.get("net") else None
+        # scope ground = protective earth: reference on a non-ground net would short that net to earth
+        fault = None
+        if ref is not None and (self.cfg.get("wiring") or {}).get("reference_must_be_ground") and not _is_ground(ref_c["net"], ref):
+            fault = {"net": ref_c["net"], "msg": f"reference probe on {ref_c['net']} - the scope ground (earth) shorts it"}
+        if (fault is None) != (self.ground_fault is None):
+            self.log("error" if fault else "info", fault["msg"] if fault else "ground fault cleared")
+        self.ground_fault = fault
+        return electrical.relative(sig, ref), {"signal": sig_c, "reference": ref_c}
+
+    def _net(self, net: dict | None) -> dict | None:
+        """Board net -> signal. Nets driven by the program on the board (type dut) are resolved right now."""
+        if net is not None and net.get("type") == "dut":
+            return self.dut.signal(net, self.data.time)
+        return net
+
+    def instrument_state(self) -> dict:
+        rel, contacts = self.measured_signal()
+        t = self.data.time
+        out = {"dmm": {**self.dmm.reading(rel, t), "probe_arm": self.role_arm.get("signal")}}
+        if self.has_scope:
+            w = self.cfg.get("wiring") or {}
+            out["scope"] = {**self.scope.view(rel), "channel": w.get("scope_channel", "CH1"),
+                            "probe_arm": self.role_arm.get("signal")}
+        return out
+
+    def collisions(self) -> list[dict]:
+        """Unexpected arm contacts in the physics sim (anything except the probe tip)."""
+        d, m = self.data, self.model
+        out = []
+        if d.ncon == 0:
+            return out
+        g = d.contact.geom[: d.ncon]
+        dist = d.contact.dist[: d.ncon]
+        tips = set(self.tip_geom.values())
+        for a, ag in self.arm_geoms.items():
+            mask = np.isin(g[:, 0], ag) | np.isin(g[:, 1], ag)
+            for i in np.where(mask)[0]:
+                g1, g2 = int(g[i, 0]), int(g[i, 1])
+                if g1 in tips or g2 in tips or dist[i] > -0.0005:
+                    continue
+                out.append({"arm": a, "a": m.geom(g1).name, "b": m.geom(g2).name, "depth": float(-dist[i])})
+        return out[:8]
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            arms = {}
+            contacts = self.tip_contacts()
+            for a, c in self.ctrl.items():
+                p, R = self.data.site_xpos[self.tcp_site[a]], self.data.site_xmat[self.tcp_site[a]].reshape(3, 3)
+                q_meas = self.data.qpos[c.qadr]
+                arms[a] = {
+                    "q": np.round(q_meas, 4).tolist(), "q_cmd": np.round(c.command(), 4).tolist(),
+                    "moving": c.traj is not None, "busy": c.busy if c.traj is not None else "",
+                    "tcp": np.round(p, 4).tolist(), "tool_axis": np.round(R[:, 2], 3).tolist(),
+                    "tilt_deg": round(math.degrees(math.acos(max(-1, min(1, -R[2, 2])))), 1),
+                    "contact": contacts[a], "probe": self.probe_state(a),
+                }
+            instruments = self.instrument_state()   # updates ground_fault -> evaluate first
+            return {
+                "type": "state", "t": round(self.data.time, 3), "mode": self.mode, "override": self.override,
+                "estop": self.estop, "dmm_mode": self.dmm.mode, "ground_fault": self.ground_fault,
+                "arms": arms, "instruments": instruments, "collisions": self.collisions(),
+                "bench": self.cfg["bench"]["id"], "dut": self.dut.state(self.data.time),
+                "board": {"id": self.board["id"], "pose": self.meta["board"]["pose"]}, "keepout": self.keepout,
+                "scene_version": self.scene_version, "events": self.events[-12:],
+                "hardware": self.hw.status() if self.hw else None,
+            }
+
+    def pose_frame(self) -> bytes:
+        """Binary frame: [version, t, nbody] + xpos(nbody*3) + xquat(nbody*4) as float32."""
+        with self.lock:
+            hdr = np.array([self.scene_version, self.data.time, self.model.nbody], dtype=np.float32)
+            return hdr.tobytes() + self.data.xpos.astype(np.float32).tobytes() + self.data.xquat.astype(np.float32).tobytes()
+
+
+def _is_ground(name: str | None, sig: dict | None) -> bool:
+    n = (name or "").upper()
+    return n in ("GND", "AGND", "DGND", "PGND", "0V", "VSS") or n.startswith("GND")

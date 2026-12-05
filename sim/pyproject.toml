@@ -1,0 +1,21 @@
+[project]
+name = "benchsim"
+version = "0.1.0"
+description = "PCB test bench digital twin: MuJoCo sim, ruckig motion, planning, vision, hardware bridge"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "mujoco>=3.3",
+  "ruckig>=0.14",
+  "numpy>=2.0",
+  "opencv-contrib-python-headless>=4.10",
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pyyaml>=6.0",
+  "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+hardware = ["feetech-servo-sdk>=1.0", "pyserial>=3.5"]
+
+[tool.uv]
+package = false

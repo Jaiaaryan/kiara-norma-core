@@ -1,0 +1,53 @@
+// Server-side only (imported by app/api routes).
+// OpenAI helpers for the API routes (Responses API + zod structured outputs).
+import OpenAI from "openai";
+import { zodTextFormat } from "openai/helpers/zod";
+import type { z } from "zod";
+
+export const MODEL = process.env.OPENAI_MODEL || "gpt-5.5";
+export const FAST_MODEL = process.env.OPENAI_FAST_MODEL || "gpt-5.4-mini";
+
+let client: OpenAI | null = null;
+export function ai(): OpenAI {
+  if (!process.env.OPENAI_API_KEY) throw new AiUnavailable();
+  client ??= new OpenAI();
+  return client;
+}
+
+export class AiUnavailable extends Error {
+  constructor() {
+    super("OPENAI_API_KEY is not set - add it to .env and restart `npm run dev`");
+  }
+}
+
+type Img = { url: string; detail?: "low" | "high" | "auto" };
+
+/** One structured call: system + user text + images -> parsed object. */
+export async function structured<T extends z.ZodType>(opts: {
+  schema: T;
+  name: string;
+  system: string;
+  text: string;
+  images?: Img[];
+  model?: string;
+  effort?: "minimal" | "low" | "medium" | "high";
+}): Promise<z.infer<T>> {
+  const content: OpenAI.Responses.ResponseInputContent[] = [{ type: "input_text", text: opts.text }];
+  for (const im of opts.images ?? []) {
+    content.push({ type: "input_image", image_url: im.url, detail: im.detail ?? "high" });
+  }
+  const res = await ai().responses.parse({
+    model: opts.model ?? MODEL,
+    instructions: opts.system,
+    input: [{ role: "user", content }],
+    reasoning: { effort: opts.effort ?? "low" },
+    text: { format: zodTextFormat(opts.schema, opts.name) },
+  });
+  if (!res.output_parsed) throw new Error("model returned no parsable output");
+  return res.output_parsed as z.infer<T>;
+}
+
+export function errorResponse(e: unknown) {
+  const msg = e instanceof Error ? e.message : String(e);
+  return Response.json({ ok: false, error: msg }, { status: e instanceof AiUnavailable ? 503 : 500 });
+}

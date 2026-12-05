@@ -1,0 +1,10 @@
+.git
+.next
+node_modules
+**/__pycache__
+sim/.venv
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+docker-compose.yml

@@ -1,0 +1,71 @@
+# AGENTS.md: PCB Bench Twin
+
+## Hackathon rules (read first)
+
+- **This is a hackathon project.** Keep things simple and ship. Prefer the smallest change that works.
+- **No full unit testing.** Don't build test suites. Verify by running things: a quick script, `npm run typecheck`, the app in the browser, or a headless sim run.
+- **Iterate fast.** Hard-code sensible defaults, put tunables in `sim/config/bench.yaml`, and leave a comment instead of building an abstraction.
+- Don't commit `.env` (it holds `OPENAI_API_KEY`). Copy `.env.example` to create it.
+- Desktop only (no responsive or mobile work).
+
+## What this is
+
+A digital twin of a robotic PCB test bench. Two ElRobot 7-DOF arms with 3D-printed probe grippers measure like a person with two probes: the leader puts the **red** probe on the signal, the follower (which also carries the wrist camera) puts the **black** probe on GND. Both probes feed the DMM and scope CH1 in parallel (BNC-to-banana adapter + stacked patch leads). Cameras and AI vision locate the points and read the instruments. The AI plans *what* to measure (points + measurements); the executor runs a fixed bench procedure (setup instruments → black on GND → red on signal → verify contact → read → lift) and writes a plain-language report.
+
+```
+Next.js 16 (repo root, :3000)                     Python sim/robot server (sim/, :8765)
+├─ app/page.tsx → components/App.tsx              ├─ benchsim/server.py   FastAPI REST + WebSocket
+│  ├─ scene/*      R3F photoreal twin             ├─ benchsim/scene.py    MJCF builder (bench.yaml + board json + ElRobot)
+│  ├─ ui/*         ka-ignite style UI             ├─ benchsim/sim.py      MuJoCo physics thread, real-mode mirror
+│  └─ lib/executor procedure compiler + runner    ├─ benchsim/kinematics.py  IK + collision model (planning copy)
+├─ app/api/ai/*    OpenAI: plan/locate/read/report├─ benchsim/planner.py   RRT-Connect + shortcut, cartesian lines
+└─ lib/cameras     sim cams (offscreen render)    ├─ benchsim/trajectory.py ruckig time parameterisation
+                   or USB webcams (getUserMedia)  ├─ benchsim/skills.py   atomic skills (probe = guarded descent)
+                                                  ├─ benchsim/vision.py   ArUco/PnP, rectify, grid crops, snap
+                                                  ├─ benchsim/electrical.py  red-vs-black signal → DMM / scope (settings, clipping, hum)
+                                                  ├─ benchsim/hardware.py Feetech ST3215 bridge (real mode)
+                                                  ├─ benchsim/instruments.py SCPI (optional)
+                                                  └─ tools/make_probe_gripper.py  printable gripper STLs (manifold3d)
+```
+
+- The WebSocket streams the scene meta (JSON, on change), body poses as binary float32 at 30 Hz (`[version,t,nbody] + xpos + xquat(wxyz)`), and state JSON at 10 Hz.
+- Frames: world = MuJoCo (metres, z up, table top at z=0). The three.js scene sits in a group rotated −90° about X. The **fixture frame** (mm, origin at the plate centre) is what the AI and the skills use.
+- Simulated cameras are rendered offscreen with the scene's three.js cameras (`components/scene/CameraRigs.tsx`) and go through the same vision pipeline as the real USB cams.
+- Without `OPENAI_API_KEY` the sim still runs end-to-end with a demo plan from the sim netlist (`fallbackPlan` in `lib/executor.ts`). Settings → AI → "sim: plan + pin positions from ground truth" does the same with a key configured (tests the robot without vision).
+- Probe physics: the probe slides in a sprung collet (`probe_slide`, hall switch at 0.6 mm = contact). While the switch is closed the needle point is pinned by an equality constraint (`<arm>/bite`), because MuJoCo soft contacts let a tilted point creep.
+- Electrical truth (sim): a probe is on a pad when its needle point is within the pad radius. Floating inputs give DMM drift + 50 Hz hum, which the executor detects the same way it would on the real bench.
+
+## Commands
+
+```bash
+./bench.sh start | stop | restart | rebuild | logs | status   # docker compose (web :3000 + sim :8765)
+npm install && (cd sim && uv sync)   # local dev, once
+npm run dev                          # web :3000 + sim :8765
+npm run typecheck
+cd sim && PYTHONPATH=. uv run python -c "..."   # headless sim experiments
+```
+
+## Conventions
+
+- Tunables live in `sim/config/bench.yaml`: layout, cameras, arms, motion limits, cables and instruments. Boards live in `sim/boards/*.json` (mm, origin bottom-left).
+- Python: `uv`, Python 3.12, plain modules, no frameworks beyond FastAPI.
+- TS: zustand stores in `lib/store.ts`. Shared AI schemas (zod, strict structured outputs) are in `lib/plan.ts`.
+- UI follows the ka-ignite.de look: black glass panels, pixel-stepped corners (`.px-corners`), Departure Mono / Tiny5, and one yellow accent (`#fff066`). Use the tokens in `app/globals.css`.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
+
+<!-- BEGIN:nextjs-agent-upgrade -->
+
+## Next.js upgrade reminders
+
+Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
+
+<!-- END:nextjs-agent-upgrade -->

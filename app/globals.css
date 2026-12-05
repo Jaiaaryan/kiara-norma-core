@@ -1,0 +1,548 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------------------------
+   Design language borrowed from ka-ignite.de: black glass, pixel-stepped corners, mono type,
+   one loud yellow accent. Dark only (desktop control-room app).
+   --------------------------------------------------------------------------------------------- */
+:root {
+  --black: #0e0e0e;
+  --ink: #161616;
+  --white: #f6f5ee;
+  --grey: #8f8e86;
+  --yellow: #fff066;
+  --yellow-deep: #d9c92f;
+  --violet: #3a1d45;
+  --red: #ff5a4e;
+  --green: #8dff8a;
+
+  --glass: #0e0e0e99;
+  --glass-strong: #0e0e0eeb;
+  --line: #f6f5ee47;
+  --line-strong: #f6f5ee80;
+  --line-dash: #f6f5ee66;
+
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --step: 6px; /* pixel corner step */
+
+  --font-ui: var(--font-departure), var(--font-geist-mono), ui-monospace, monospace;
+  --font-title: var(--font-tiny5), var(--font-departure), monospace;
+  --font-sans-x: var(--font-geist-sans), system-ui, sans-serif;
+
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-black: var(--black);
+  --color-ink: var(--ink);
+  --color-white: var(--white);
+  --color-grey: var(--grey);
+  --color-yellow: var(--yellow);
+  --color-yellow-deep: var(--yellow-deep);
+  --color-violet: var(--violet);
+  --color-red: var(--red);
+  --color-green: var(--green);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-departure);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--black);
+  color: var(--white);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: crosshair;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--yellow);
+  color: var(--black);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button,
+select,
+a,
+label[for],
+input[type="range"],
+input[type="checkbox"] {
+  cursor: pointer;
+}
+
+/* thin dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #f6f5ee40 transparent;
+}
+
+/* ----------------------------------------------------------------------- pixel corners */
+.px-corners {
+  --s: var(--step);
+  clip-path: polygon(
+    0 calc(var(--s) * 2),
+    var(--s) calc(var(--s) * 2),
+    var(--s) var(--s),
+    calc(var(--s) * 2) var(--s),
+    calc(var(--s) * 2) 0,
+    calc(100% - var(--s) * 2) 0,
+    calc(100% - var(--s) * 2) var(--s),
+    calc(100% - var(--s)) var(--s),
+    calc(100% - var(--s)) calc(var(--s) * 2),
+    100% calc(var(--s) * 2),
+    100% calc(100% - var(--s) * 2),
+    calc(100% - var(--s)) calc(100% - var(--s) * 2),
+    calc(100% - var(--s)) calc(100% - var(--s)),
+    calc(100% - var(--s) * 2) calc(100% - var(--s)),
+    calc(100% - var(--s) * 2) 100%,
+    calc(var(--s) * 2) 100%,
+    calc(var(--s) * 2) calc(100% - var(--s)),
+    var(--s) calc(100% - var(--s)),
+    var(--s) calc(100% - var(--s) * 2),
+    0 calc(100% - var(--s) * 2)
+  );
+}
+.px-corners-sm {
+  --step: 3px;
+}
+
+/* ----------------------------------------------------------------------- glass panel */
+.glass {
+  background: var(--glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+}
+.glass-strong {
+  background: var(--glass-strong);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--line);
+}
+
+/* stepped outline frame (border that follows the pixel corners) */
+.px-frame {
+  position: relative;
+  isolation: isolate;
+}
+.px-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--frame, var(--line-strong));
+  --s: var(--step);
+  clip-path: inherit;
+}
+.px-frame::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  z-index: -1;
+  background: var(--fill, var(--glass-strong));
+  --step: calc(var(--s, 6px) - 0.5px);
+  clip-path: inherit;
+}
+
+/* ----------------------------------------------------------------------- typography */
+.t-title {
+  font-family: var(--font-title);
+  font-weight: 400;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+.t-label {
+  color: var(--yellow);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 11px;
+}
+.t-group {
+  color: var(--grey);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 10px;
+}
+.t-span {
+  background: var(--black);
+  padding: 0 0.3em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.dash-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.dash-list > li {
+  position: relative;
+  padding-left: 1.4em;
+}
+.dash-list > li::before {
+  content: "- ";
+  position: absolute;
+  left: 0;
+  color: var(--yellow);
+}
+.hr-dash {
+  border: 0;
+  border-top: 1px dashed var(--line-dash);
+  margin: 14px 0;
+}
+
+/* ----------------------------------------------------------------------- buttons */
+.btn {
+  --step: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    padding 0.24s steps(3, end),
+    background 0.12s,
+    color 0.12s;
+  user-select: none;
+}
+.btn:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.btn-cta {
+  background: var(--yellow);
+  color: var(--black);
+}
+.btn-cta:hover {
+  padding-right: 26px;
+  background: var(--white);
+}
+.btn-cta .arrow {
+  transition: transform 0.24s steps(3, end);
+}
+.btn-cta:hover .arrow {
+  transform: translateX(4px);
+}
+.btn-line {
+  background: transparent;
+  color: var(--white);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.btn-line:hover {
+  background: var(--white);
+  color: var(--black);
+}
+.btn-line.on {
+  background: var(--yellow);
+  color: var(--black);
+  box-shadow: none;
+}
+.btn-ghost {
+  background: transparent;
+  color: var(--grey);
+  height: 26px;
+  padding: 0 8px;
+}
+.btn-ghost:hover {
+  color: var(--black);
+  background: var(--yellow);
+}
+.btn-danger {
+  background: var(--red);
+  color: var(--black);
+}
+.btn-danger:hover {
+  background: var(--white);
+}
+.btn-sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+/* ----------------------------------------------------------------------- inputs */
+.field {
+  width: 100%;
+  background: #0e0e0ecc;
+  border: 1px solid var(--line);
+  padding: 7px 9px;
+  outline: none;
+  transition: border-color 0.15s;
+  border-radius: 0;
+}
+.field:focus {
+  border-color: var(--yellow);
+}
+textarea.field {
+  resize: vertical;
+  min-height: 64px;
+}
+select.field {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--yellow) 50%),
+    linear-gradient(135deg, var(--yellow) 50%, transparent 50%);
+  background-position:
+    calc(100% - 14px) 50%,
+    calc(100% - 9px) 50%;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 26px;
+}
+select.field option {
+  background: var(--ink);
+}
+
+input[type="range"].slider {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+}
+input[type="range"].slider::-webkit-slider-runnable-track {
+  height: 2px;
+  background: linear-gradient(
+    to right,
+    var(--yellow) 0,
+    var(--yellow) var(--pct, 50%),
+    var(--line) var(--pct, 50%)
+  );
+}
+input[type="range"].slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 14px;
+  margin-top: -6px;
+  background: var(--yellow);
+  border: 0;
+}
+input[type="range"].slider::-moz-range-track {
+  height: 2px;
+  background: var(--line);
+}
+input[type="range"].slider::-moz-range-progress {
+  height: 2px;
+  background: var(--yellow);
+}
+input[type="range"].slider::-moz-range-thumb {
+  width: 10px;
+  height: 14px;
+  background: var(--yellow);
+  border: 0;
+  border-radius: 0;
+}
+
+.check {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--line-strong);
+  display: inline-grid;
+  place-content: center;
+  margin: 0;
+}
+.check:checked {
+  background: var(--yellow);
+  border-color: var(--yellow);
+}
+.check:checked::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--black);
+}
+
+/* ----------------------------------------------------------------------- misc */
+.kbd {
+  border: 1px solid var(--line);
+  padding: 0 4px;
+  font-size: 10px;
+  color: var(--grey);
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  display: inline-block;
+  background: var(--grey);
+}
+.dot.ok {
+  background: var(--green);
+}
+.dot.warn {
+  background: var(--yellow);
+}
+.dot.err {
+  background: var(--red);
+}
+.dot.blink {
+  animation: blink 1s steps(2, end) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0.2;
+  }
+}
+@keyframes scan {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: translateY(100%);
+  }
+}
+.fade-in {
+  animation: fadein 0.45s var(--ease) both;
+}
+@keyframes fadein {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.scroll-y {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* report printing */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
+
+/* ----------------------------------------------------------------------- app chrome (hidden in presentation mode) */
+.chrome-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.35s var(--ease),
+    visibility 0s linear 0s;
+}
+.chrome-layer > * {
+  pointer-events: auto;
+}
+.chrome-layer.off {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.35s var(--ease),
+    visibility 0s linear 0.35s;
+}
+.chrome-layer.off > * {
+  pointer-events: none;
+}
+
+/* ----------------------------------------------------------------------- code viewer (loop panel) */
+.code {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  background: #0e0e0ecc;
+  border: 1px solid var(--line);
+  overflow-x: auto;
+}
+.code-line {
+  display: grid;
+  grid-template-columns: 26px 12px 1fr;
+  white-space: pre;
+  padding-right: 8px;
+}
+.code-line .n {
+  color: #8f8e8699;
+  text-align: right;
+  padding-right: 6px;
+  user-select: none;
+}
+.code-line.add {
+  background: #8dff8a1f;
+  color: var(--green);
+}
+.code-line.del {
+  background: #ff5a4e1f;
+  color: var(--red);
+  text-decoration: line-through;
+  text-decoration-color: #ff5a4e88;
+}
+
+/* small number field (editable plan) */
+.field-num {
+  width: 58px;
+  background: #0e0e0ecc;
+  border: 1px solid var(--line);
+  padding: 1px 4px;
+  outline: none;
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.field-num::-webkit-outer-spin-button,
+.field-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.field-num:focus {
+  border-color: var(--yellow);
+}
+.field-num:disabled {
+  opacity: 0.5;
+}
+
+/* loop stepper */
+.loop-step {
+  position: relative;
+  padding: 6px 4px 5px;
+  text-align: center;
+  border: 1px solid var(--line);
+  background: #0e0e0e66;
+  min-width: 0;
+}
+.loop-step.on {
+  background: var(--yellow);
+  color: var(--black);
+  border-color: var(--yellow);
+}
+.loop-step.done {
+  border-color: #8dff8a66;
+}
+.loop-step.off {
+  opacity: 0.45;
+}
+.dot-blink {
+  animation: blink 1s steps(2, end) infinite;
+}

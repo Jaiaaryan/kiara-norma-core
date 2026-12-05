@@ -1,0 +1,33 @@
+# PCB Bench Twin: web app (:3000) + sim/robot server (:8765).
+#   ./bench.sh start | stop | restart | logs | status | rebuild
+# The browser talks to the sim directly on port 8765 of the same host.
+name: pcb-bench-twin
+
+services:
+  sim:
+    build: {context: ., dockerfile: docker/sim.Dockerfile}
+    image: pcb-bench-twin-sim
+    ports: ["8765:8765"]
+    volumes:
+      # edit bench layout / boards / calibration without rebuilding (restart the sim to apply)
+      - ./sim/config:/app/sim/config
+      - ./sim/boards:/app/sim/boards
+      - ./sim/dut:/app/sim/dut            # the program that runs on the board under test (relay_blink.py)
+    environment:
+      BENCH: ${BENCH:-lab}                # start bench profile: lab | hackathon (switchable in the app)
+    restart: unless-stopped
+    # Real mode: pass the Feetech USB servo adapters through (see sim/config/bench.yaml -> arms[].hardware.port)
+    # devices:
+    #   - /dev/ttyACM0:/dev/ttyACM0
+    #   - /dev/ttyACM1:/dev/ttyACM1
+
+  web:
+    build: {context: ., dockerfile: docker/web.Dockerfile}
+    image: pcb-bench-twin-web
+    ports: ["3000:3000"]
+    env_file:
+      - path: .env          # OPENAI_API_KEY, OPENAI_MODEL, OPENAI_FAST_MODEL (optional: the sim runs without it)
+        required: false
+    depends_on:
+      sim: {condition: service_healthy}
+    restart: unless-stopped
