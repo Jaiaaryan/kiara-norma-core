@@ -76,11 +76,22 @@ def test_touch_targets_are_centres_then_corners():
         assert abs(np.linalg.norm(np.subtract(by_id[f"m2c{k}"], by_id["m2"])) - 0.04 * np.sqrt(2)) < 1e-6
 
 
-def test_affine_fit_takes_up_a_stretched_arm():
+def test_yaw_fit_takes_up_a_base_that_reads_its_turn_too_large():
+    from kiara.mapping.table_homography import TableMapping
+    from kiara.markers.grid import yaw_warp
+
     g = make_grid()
-    M, t = np.array([[-1.08, 0.03], [-0.02, -1.05]]), np.array([0.30, 0.20])
+    th, t, k = np.radians(175), np.array([0.28, 0.20]), 1.08
+    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
     for x in g.targets()[:10]:
-        g.samples.append({"target": x["id"], "label": x["label"], "grid": x["grid"], "arm": (M @ x["grid"] + t).tolist()})
+        g.samples.append({"target": x["id"], "label": x["label"], "grid": x["grid"],
+                          "arm": yaw_warp(R @ x["grid"] + t, k).tolist()})
     reg = g.fit_arm()
-    assert reg["model"] == "affine" and max(reg["residual_mm"]) < 0.01 and 1.04 < reg["scale"] < 1.09
-    assert np.allclose(g.to_grid(*g.to_arm(0.1, 0.2)), [0.1, 0.2])
+    assert reg["model"] == "yaw" and abs(reg["yaw_scale"] - k) < 0.003 and max(reg["residual_mm"]) < 0.5
+    assert np.allclose(g.to_arm(0.1, 0.2), yaw_warp(R @ [0.1, 0.2] + t, k), atol=5e-4)
+    assert np.allclose(g.to_grid(*g.to_arm(0.1, 0.2)), [0.1, 0.2], atol=1e-9)
+    # the installed mapping: pixel -> arm and back, through the homography plus the yaw scale
+    m = TableMapping(g.pixel_to_arm(corners()), (W, H), {"yaw_scale": reg["yaw_scale"]})
+    u, v = project([[0.10, 0.05, 0.0]])[0]  # LAYOUT point = grid (0.05, -0.10)
+    assert np.allclose(m.pixel_to_table(u, v), yaw_warp(R @ [0.05, -0.10] + t, k), atol=0.003)
+    assert np.allclose(m.table_to_pixel(*m.pixel_to_table(u, v)), [u, v], atol=1e-6)

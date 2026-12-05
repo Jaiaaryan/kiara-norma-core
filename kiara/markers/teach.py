@@ -195,6 +195,7 @@ def fit(H_pixel_grid=None) -> dict:
         "description": "pixel (u, v) -> arm table point (x, y) [m], world camera, table level (z = 0); "
                        "from the marker grid + taught touches", "camera": "world",
         "image_size": [img.shape[1], img.shape[0]], "H_pixel_to_table": H.tolist(),
+        "yaw_scale": reg.get("yaw_scale", 1.0),
         "n_points": reg["n_samples"], "model": reg["model"], "residual_mm_rms": rms,
         "residual_mm_mean": sum(reg["residual_mm"]) / reg["n_samples"],
         "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": f"calibration/{GRID_FILE.name}"},

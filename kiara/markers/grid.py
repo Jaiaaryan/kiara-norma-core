@@ -22,9 +22,19 @@ from kiara.config.settings import CALIB_DIR
 from kiara.markers.table_tags import MARKER_M, TablePlane, _apply, _rigid, _square, detect
 
 GRID_FILE = CALIB_DIR / "table_grid.yaml"
-AFFINE_MIN_SAMPLES = 6
+YAW_MIN_SAMPLES = 6
+YAW_SCALES = np.round(np.arange(0.90, 1.3001, 0.002), 3)  # base yaw scales tried by fit_arm
 # chessboard inner corners offered as touch targets (0-based column and row of the 9x6 pattern)
 BOARD_COLS, BOARD_ROWS = (0, 2, 4, 6, 8), (0, 3, 5)
+
+
+def yaw_warp(p, k: float) -> np.ndarray:
+    """Scale the bearing of point(s) p (x, y around the arm's base axis) by k, keeping the distance. Shape is kept."""
+    p = np.asarray(p, float)
+    if k == 1.0:
+        return p
+    r, th = np.hypot(p[..., 0], p[..., 1]), np.arctan2(p[..., 1], p[..., 0]) * k
+    return np.stack([r * np.cos(th), r * np.sin(th)], axis=-1)
 
 
 def _rot(deg: float) -> np.ndarray:
@@ -94,34 +104,45 @@ class Grid:
         return H
 
     def fit_arm(self) -> dict:
-        """Grid -> arm from the taught samples: x_arm = R x_grid + t. With fewer than 6 samples R is a rotation;
-        from 6 on it is a free 2x2 matrix (affine), which also takes up the arm reading distances a few percent
-        long or short. Residuals mean something from 3 samples on."""
+        """Grid -> arm from the taught samples.
+
+        Fewer than 6 samples: a rotation and offset, x_arm = R x_grid + t.
+        From 6 on, also the base's yaw scale k: x_arm = yaw_warp(R x_grid + t, k). The IK service spreads the base
+        servo's calibrated arc over the model's joint range, so when the base cannot turn as far as the model says,
+        every bearing around the base reads k times too large (k = 1.08 found on this arm, 2026-12-05). k is searched;
+        for each k the rotation and offset are fitted to the samples with their bearings scaled back.
+        Residuals mean something from 3 samples on.
+        """
         if len(self.samples) < 2:
             raise ValueError("need at least two taught points")
         g = np.array([s["grid"] for s in self.samples], float)
         a = np.array([s["arm"] for s in self.samples], float)
-        if len(g) >= AFFINE_MIN_SAMPLES:
-            M, *_ = np.linalg.lstsq(np.c_[g, np.ones(len(g))], a, rcond=None)
-            R, t, model = M[:2].T, M[2], "affine"
-        else:
-            (R, t), model = _rigid(g, a), "rigid"
-        res = np.linalg.norm((R @ g.T).T + t - a, axis=1) * 1000
+        best = None
+        for k in (YAW_SCALES if len(g) >= YAW_MIN_SAMPLES else (1.0,)):
+            R, t = _rigid(g, yaw_warp(a, 1 / k))
+            res = np.linalg.norm(yaw_warp((R @ g.T).T + t, k) - a, axis=1) * 1000
+            if best is None or (res ** 2).sum() < (best[3] ** 2).sum():
+                best = (float(k), R, t, res)
+        k, R, t, res = best
         scale = float(np.sqrt(((a - a.mean(0)) ** 2).sum() / ((g - g.mean(0)) ** 2).sum()))  # 1.0 = arm agrees on size
-        self.registration = {"model": model, "R": R.tolist(), "t": t.tolist(), "n_samples": len(g),
+        self.registration = {"model": "yaw" if len(g) >= YAW_MIN_SAMPLES else "rigid", "R": R.tolist(),
+                             "t": t.tolist(), "yaw_scale": k, "n_samples": len(g),
                              "residual_mm": [float(r) for r in res], "scale": scale}
         return self.registration
 
     def to_arm(self, x: float, y: float) -> tuple[float, float]:
-        p = np.array(self.registration["R"]) @ [x, y] + self.registration["t"]
+        reg = self.registration
+        p = yaw_warp(np.array(reg["R"]) @ [x, y] + reg["t"], reg.get("yaw_scale", 1.0))
         return float(p[0]), float(p[1])
 
     def to_grid(self, x: float, y: float) -> tuple[float, float]:
-        p = np.linalg.solve(np.array(self.registration["R"]), np.array([x, y]) - self.registration["t"])
+        reg = self.registration
+        p = np.linalg.solve(np.array(reg["R"]), yaw_warp(np.array([x, y]), 1 / reg.get("yaw_scale", 1.0)) - reg["t"])
         return float(p[0]), float(p[1])
 
     def pixel_to_arm(self, dets: dict[int, np.ndarray] | None, H: np.ndarray | None = None) -> np.ndarray:
-        """Homography pixel -> arm table point, through the markers in `dets` or a stored pixel -> grid H."""
+        """Homography pixel -> arm table point, through the markers in `dets` or a stored pixel -> grid H.
+        With a yaw scale in the registration the result still needs yaw_warp(point, yaw_scale) applied."""
         A = np.eye(3)
         A[:2, :2], A[:2, 2] = self.registration["R"], self.registration["t"]
         return A @ (self.pixel_to_grid(dets) if H is None else H)

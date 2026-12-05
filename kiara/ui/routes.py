@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 
 import anyio
@@ -20,7 +21,8 @@ from kiara.detection.dark_objects import draw
 from kiara.mapping.table_homography import TableMapping
 from kiara.camcal import intrinsics
 from kiara.markers import teach
-from kiara.config.settings import DATA_DIR
+from kiara.config.settings import DATA_DIR, PARK, Pose
+from kiara.manipulation import pick_place
 from kiara.markers.grid import Grid, WorldView, draw as draw_grid, draw_targets, world_view
 from kiara.toolcalls.recorder import RECORDER
 
@@ -125,13 +127,21 @@ async def state() -> dict:
             if mapping else None}
 
 
+def _click(u: float, v: float, w: int, h: int) -> tuple[float, float] | None:
+    """A click at (u, v) on the displayed world image of size (w, h) as a full-frame pixel."""
+    if not _world["box"]:
+        return None
+    x0, y0, x1, y1 = _world["box"]
+    return x0 + u * (x1 - x0) / w, y0 + v * (y1 - y0) / h
+
+
 @router.get("/ui/pixel")
 def pixel(u: float, v: float, w: int, h: int) -> dict:
-    """A click at (u, v) on the displayed world image of size (w, h) -> grid and arm table coordinates."""
-    if not _world["box"]:
+    """A click on the displayed world image -> grid and arm table coordinates."""
+    at = _click(u, v, w, h)
+    if at is None:
         return {"calibrated": False}
-    x0, y0, x1, y1 = _world["box"]
-    fu, fv = x0 + u * (x1 - x0) / w, y0 + v * (y1 - y0) / h  # full-frame pixel
+    fu, fv = at
     out: dict = {"calibrated": False, "pixel": [round(fu, 1), round(fv, 1)]}
     if _world["view"]:
         out["grid"] = [round(c, 4) for c in _world["view"].to_grid(fu, fv)]
@@ -140,6 +150,48 @@ def pixel(u: float, v: float, w: int, h: int) -> dict:
         x, y = mapping.pixel_to_table(fu, fv, _world["size"])
         out |= {"calibrated": True, "x": round(x, 4), "y": round(y, 4)}
     return out
+
+
+_driving = threading.Lock()  # one drive at a time
+
+
+@router.post("/ui/drive/target")
+def drive_target(u: float, v: float, w: int, h: int, z: float = 0.05) -> dict:
+    """The table point under a click on the world image, and whether the arm reaches it at height z. Moves nothing."""
+    at, mapping = _click(u, v, w, h), TableMapping.load()
+    if at is None or mapping is None:
+        raise HTTPException(400, "the table mapping is not taught yet (Teach table grid tab)")
+    x, y = mapping.pixel_to_table(*at, _world["size"])
+    try:
+        ok = _arm.can_reach(Pose(x, y, z))
+    except (ArmError, OSError, httpx.HTTPError) as e:
+        raise HTTPException(400, str(e)) from e
+    return {"x": round(x, 4), "y": round(y, 4), "z": z, "reachable": ok}
+
+
+def _drive(to: Pose) -> dict:
+    if not _driving.acquire(blocking=False):
+        raise HTTPException(409, "the arm is already driving")
+    try:
+        log = pick_place.StepLog()
+        pick_place.travel(_arm, to, log, "drive")
+        at = _arm.state()["pose"]["position"]
+        return {"target": [to.x, to.y, to.z], "at": [round(at[k], 4) for k in "xyz"], "moves": len(log.steps),
+                "off_mm": round(1000 * ((at["x"] - to.x) ** 2 + (at["y"] - to.y) ** 2) ** 0.5, 1)}
+    finally:
+        _driving.release()
+
+
+@router.post("/ui/drive/go")
+def drive_go(x: float, y: float, z: float = 0.05) -> dict:
+    """Drive the tool point to (x, y) at height z with a vertical gripper: up, across, down. The person pressed
+    the button for this move."""
+    return _run(_drive, Pose(x, y, z))
+
+
+@router.post("/ui/drive/park")
+def drive_park() -> dict:
+    return _run(_drive, PARK)
 
 
 def _run(fn, *args):

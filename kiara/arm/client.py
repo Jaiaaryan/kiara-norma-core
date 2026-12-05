@@ -80,8 +80,11 @@ class ArmClient:
         # move also writes the jaws, at the opening they were last sent to.
         if gripper is not None:
             body["gripper"] = gripper
-        elif execute and self._grip is not None:
-            body["gripper"] = self._grip
+        elif execute:
+            if self._grip is None:  # first move from this client: keep the jaws where they are
+                self._grip = self.state().get("gripper")
+            if self._grip is not None:
+                body["gripper"] = self._grip
         r = self._json(self.http.post(f"/arms/{self.arm_id}/move-to", json=body))
         if execute:
             self._goal = {"position": body["position"], "orientation": body["orientation"]}

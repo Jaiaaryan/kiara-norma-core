@@ -45,7 +45,6 @@ before doing anything else; never retry a failed move in a loop. Tell the user w
 _arm = ArmClient()
 LOOK_WIDTH = 1280
 _cam = CameraClient()
-_mapping = TableMapping.load()
 
 
 def _detect(img, color: str):
@@ -96,6 +95,7 @@ def build_mcp() -> MCPServer:
         "the world camera when calibrated). Also returns a text list of objects: pixel and table x/y."))
     @recorded
     def look(camera: Literal["world", "wrist"] = "world", color: str = "green") -> list:
+        _mapping = TableMapping.load()  # read each time: the mapping is re-taught while this server runs
         img = _cam.grab(camera)
         if camera == "world":
             blobs = _detect(img, color)
@@ -125,6 +125,7 @@ def build_mcp() -> MCPServer:
                           "with table x/y when the camera is calibrated.")
     @recorded
     def find_objects(color: str = "green") -> dict[str, Any]:
+        _mapping = TableMapping.load()
         img = _cam.grab("world")
         res = []
         for b in _detect(img, color):
@@ -151,6 +152,7 @@ def build_mcp() -> MCPServer:
     @mcp.tool(description="World-camera pixel (u, v) -> table point (x, y) in metres. Needs the table calibration.")
     @recorded
     def pixel_to_table(u: float, v: float) -> dict[str, Any]:
+        _mapping = TableMapping.load()
         if not _mapping:
             raise ArmError("not_calibrated", "no calibration/world_table_homography.yaml yet")
         x, y = _mapping.pixel_to_table(u, v)

@@ -201,3 +201,14 @@ Arm calibrated again in Station first. `check-arm-calibration.sh`: base motor ar
 The touches agree with each other to 2–4 mm inside the board; the error grows towards the base (columns 7 and 9, arm x about 0.10) and out at the markers.
 
 **Driven check.** The arm was driven (vertical gripper, speed 200 / accel 10) to the recorded arm coordinates of `b40`, `b43` and `b65`, 12 mm above the table, and photographed: [img/verify_touch_points_driven.jpg](img/verify_touch_points_driven.jpg) (red cross = the corner in the camera's mapping). All moves `reached`; the pose read back 2–5 mm short of the commanded x. In all three the jaw tip sits over the corner to within about 5 mm by eye. The IK chose a different joint configuration from the hand-guided one (wrist roll about 90° different) and still came back to the same spot.
+
+### Base yaw scale in the fit; Drive tab (2026-12-05)
+
+The base cannot turn as far as the arm model says (something blocks it), so its calibrated arc stays at 160.3° against 177.7° and every bearing around the base reads too large. The fit now handles that itself: from 6 touches on it is a rotation and offset plus one more number, the base's yaw scale (`Grid.fit_arm`, model `yaw`). The mapping file carries it as `yaw_scale` and `TableMapping` applies it after the homography.
+
+| Fit of the same 20 touches | rms | worst | leave-one-out rms |
+|---|---|---|---|
+| affine (before) | 8.9 mm | 18.5 mm | 10.7 mm |
+| rotation + offset + yaw scale 1.074 (installed) | 5.3 mm | 10.0 mm | 6.0 mm |
+
+**Drive to a point** tab in the console: click a spot on the world image (it shows the arm coordinates and whether the arm reaches it at the chosen height; nothing moves), choose the jaw-tip height, press *Drive there*. The arm goes up, across and down with a vertical gripper. *Lower to 1 cm here* brings the tip down over the same spot; *Park the arm aside* clears the view.
