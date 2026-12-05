@@ -22,7 +22,7 @@ DEFAULT_SOURCE = "http://192.168.1.192:8080/shot.jpg"
 PHOTO_SOURCE = "http://192.168.1.192:8080/photoaf.jpg"
 # Höhe der Kameralinse über der Tischplatte, mit dem Lineal gemessen. Wird das
 # Handy versetzt, neu messen.
-CAMERA_HEIGHT_MM = 413.0
+CAMERA_HEIGHT_MM = 595.0
 
 
 class FrameSource:

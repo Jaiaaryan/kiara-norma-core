@@ -56,6 +56,8 @@ POINTS = {1: (0, 0), 2: (100, 0), 3: (200, 0), 4: (200, 125),
 MIN_TOUCHES_FOR_TILT = 5   # ab so vielen Aufnahmen: Neigung der Ebene und Gegenprobe
 MIN_TOUCHES_FOR_TOOL = 6
 MIN_TILT_SPREAD_DEG = 25.0  # so verschieden muss das Werkzeug geneigt gewesen sein
+OUTLIER_MIN_RMS_MM = 10.0   # erst ab so schlechter Anpassung nach einem Ausreißer suchen
+OUTLIER_FACTOR = 0.5        # ohne ihn muss der Fehler mindestens auf diesen Anteil sinken
 
 
 def load_table_to_robot(path: Path = DEFAULT_TABLE_TO_ROBOT) -> dict:
@@ -189,6 +191,20 @@ def leave_one_out(arm: Elrobot, touches: list, tool_start, fit_tool: bool,
         rest = touches[:i] + touches[i + 1:]
         errors.append(touch_error_mm(arm, fit(arm, rest, tool_start, fit_tool, fit_tilt), touch))
     return np.array(errors)
+
+
+def find_outlier(arm: Elrobot, touches: list, tool_start, fit_tool: bool):
+    """Nummer der Aufnahme, ohne die alle übrigen deutlich besser zusammenpassen
+    (daneben angetippt oder beim Aufnehmen bewegt), sonst None."""
+    if len(touches) < MIN_TOUCHES_FOR_TOOL + 2:
+        return None
+    full = fit(arm, touches, tool_start, fit_tool, fit_tilt=False)["rms_mm"]
+    if full < OUTLIER_MIN_RMS_MM:
+        return None
+    rest = [fit(arm, touches[:i] + touches[i + 1:], tool_start, fit_tool, fit_tilt=False)["rms_mm"]
+            for i in range(len(touches))]
+    best = int(np.argmin(rest))
+    return best if rest[best] < OUTLIER_FACTOR * full else None
 
 
 def tilt_spread_deg(arm: Elrobot, touches: list) -> float:
@@ -354,7 +370,8 @@ def main() -> int:
             print(f"Abbruch: {args.out} mit gespeicherten Aufnahmen fehlt.")
             return 1
         stored = json.loads(args.out.read_text(encoding="utf-8"))
-        touches = [(tuple(t["table_mm"]), np.array(t["angles"])) for t in stored["touches"]]
+        touches = [(tuple(t["table_mm"]), np.array(t["angles"]))
+                   for t in stored["touches"] + stored.get("left_out", [])]
         vertical = [np.array(q) for q in stored.get("vertical_samples", [])]
         table_created = stored.get("table_calibration_created")
     else:
@@ -381,6 +398,15 @@ def main() -> int:
     variants = [("Werkzeug wie vorgegeben", False)]
     if args.tool is None and len(touches) >= MIN_TOUCHES_FOR_TOOL and spread >= MIN_TILT_SPREAD_DEG:
         variants.append(("Werkzeug mitbestimmt", True))
+
+    left_out = []
+    worst = find_outlier(arm, touches, tool_start, fit_tool=len(variants) > 1)
+    if worst is not None:
+        left_out = [touches[worst]]
+        touches = touches[:worst] + touches[worst + 1:]
+        spread = tilt_spread_deg(arm, touches)
+        print(f"\nPunkt {left_out[0][0]} passt nicht zu den übrigen (daneben angetippt oder "
+              "beim Aufnehmen bewegt) und wird weggelassen.")
 
     print(f"\n{len(touches)} Aufnahmen, Werkzeugneigung unterschied sich um bis zu "
           f"{spread:.0f} Grad.")
@@ -443,6 +469,8 @@ def main() -> int:
         "cross_check_max_mm": None if loo is None else round(float(loo.max()), 2),
         "touches": [{"table_mm": list(p), "angles": np.asarray(q).round(5).tolist()}
                     for p, q in touches],
+        "left_out": [{"table_mm": list(p), "angles": np.asarray(q).round(5).tolist()}
+                     for p, q in left_out],
     }, indent=2), encoding="utf-8")
     print(f"Gespeichert: {args.out}")
     return 0
