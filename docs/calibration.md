@@ -180,3 +180,7 @@ The size error is in the arm's own pose readout, not in the camera or the marker
 | 2, 3, 4, 6 | within 3° | | within 1.5 % |
 
 A fit of the 20 touches with a free base-yaw scale finds 1.140 on its own, the same 14 % (residual 6.3 mm rms against 21.7 mm rigid). So the base was not swept to both stops during Auto Calibrate, the arm reads its base rotation 14 % too large, and commanded moves are off sideways by the same amount. Fix: Auto Calibrate again in Station, turning the base (and joints 5, 7) fully to both stops, check with the script, then touch the points again. Touches now also store the raw motor steps.
+
+### Chessboard corners as touch points (2026-12-05)
+
+A 9×6 chessboard lying flat on the table between the markers gives touch points inside the work area. *Find chessboard on the table* (Teach tab, step 1; also done by *Measure grid*) detects it in the world camera, maps its inner corners into grid coordinates through the markers and stores them in `table_grid.yaml` (`board`). 15 of them (columns 1, 3, 5, 7, 9 × rows 1, 4, 6) are offered as touch targets `b<col><row>`, ahead of the marker centres and corners. The board must be flat paper on the table: a board on 5 mm foam would sit about 5 mm off in the camera's mapping. If the board is moved, press the button again (its earlier touches are dropped).

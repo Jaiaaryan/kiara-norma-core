@@ -173,6 +173,11 @@ def teach_grid(reset: int = 0) -> dict:
     return r
 
 
+@router.post("/ui/teach/board")
+def teach_board() -> dict:
+    return _run(teach.measure_board)
+
+
 @router.post("/ui/teach/touch")
 def teach_touch(target: str) -> dict:
     return _run(teach.touch, target)

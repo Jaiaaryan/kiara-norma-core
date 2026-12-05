@@ -66,6 +66,10 @@ def test_touch_targets_are_centres_then_corners():
     g = make_grid()
     t = g.targets()
     assert [x["id"] for x in t[:5]] == ["m0", "m1", "m2", "m3", "m0c1"] and len(t) == 20
+    g.board = {"pattern": [9, 6], "corners": [[0.05 + 0.025 * c, 0.1 + 0.025 * r] for r in range(6) for c in range(9)]}
+    tb = g.targets()
+    assert len(tb) == 35 and tb[0]["id"] == "b00" and tb[15]["id"] == "m0"
+    assert np.allclose(next(x["grid"] for x in tb if x["id"] == "b83"), [0.05 + 0.2, 0.1 + 0.075])
     by_id = {x["id"]: x["grid"] for x in t}
     assert np.allclose(by_id["m1"], g.markers[1]["center"])
     for k in range(1, 5):  # corners sit half a diagonal of the 80 mm square from the centre

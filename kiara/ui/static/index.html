@@ -148,7 +148,10 @@
           <li id="t1">
             <h3>Measure the grid</h3>
             <p id="gridinfo">loading…</p>
-            <div class="row"><button id="measure">Measure grid from markers</button></div>
+            <div class="row">
+              <button id="measure">Measure grid from markers</button>
+              <button id="findboard">Find chessboard on the table</button>
+            </div>
           </li>
           <li id="t2">
             <h3>Free the arm</h3>
@@ -157,8 +160,9 @@
           </li>
           <li id="t3">
             <h3>Touch the points shown on the camera image</h3>
-            <p>Close the jaws and put the tip on the point with the red cross-hair, then press the button. Centres
-              first, then the corners of each black square. At least 3; more points give a better fit.</p>
+            <p>Close the jaws and put the middle of the tip edge on the point with the red cross-hair, then press the
+              button. Chessboard corners come first (if a board was found), then marker centres and corners. Skip
+              what you don't want; at least 3 points, 6 or more is better.</p>
             <div class="row"><span id="lockinfo">…</span><button id="relock">Re-detect markers</button></div>
             <div class="row readout" id="tipline">tool tip: …</div>
             <div class="row"><strong id="tname">…</strong><span id="tcount"></span></div>
@@ -311,7 +315,8 @@ async function pollTeach() {
     }
     const ids = Object.keys(t.markers);
     $('gridinfo').textContent = `Grid from markers ${ids.join(', ')}. In view now: ${t.markers_in_view.join(', ') || 'none'}. `
-      + 'Measure again only if a marker was moved.';
+      + (t.board ? 'Chessboard found: its corners are touch points. ' : 'No chessboard stored. ')
+      + 'Measure again only if a marker or the board was moved.';
     if (t.ui_version) { if (uiVersion && uiVersion !== t.ui_version) location.reload(); uiVersion = t.ui_version; }
     if (!t.targets) {  // this page is newer than the running server
       $('tname').textContent = 'The server is running older code: run bash scripts/run-mcp.sh again, then reload this page';
@@ -327,12 +332,10 @@ async function pollTeach() {
     $('tname').textContent = cur ? `Now: ${cur.label}` + (cur.state !== 'todo' ? ` (${cur.state}; record to redo)` : '') : 'All points are touched or skipped';
     $('tcount').textContent = `${n} touched, ${nskip} skipped, ${t.targets.length - n - nskip} to do`;
     $('there').disabled = !cur || !armOk; $('skip').disabled = !cur;
-    let lastMarker = null;
+    let group = null;
     for (const x of t.targets) {
-      const m = x.id.split('c')[0];
-      if (lastMarker && m !== lastMarker && !x.id.includes('c')) { /* centres share the first line */ }
-      if (x.id.includes('c') && m !== lastMarker) { const g = document.createElement('span'); g.className = 'gap'; touches.append(g); }
-      lastMarker = m;
+      if (group !== null && x.group !== group) { const g = document.createElement('span'); g.className = 'gap'; touches.append(g); }
+      group = x.group;
       const b = document.createElement('button');
       b.textContent = x.id + (x.residual_mm != null ? ` ${x.residual_mm.toFixed(1)}mm` : '');
       b.title = `${x.label}: ${x.state}`;
@@ -369,7 +372,12 @@ $('measure').onclick = async () => {
     r = await fetch('/ui/teach/grid?reset=1', {method: 'POST'}); body = await r.json();
   }
   $('teachmsg').classList.toggle('err', !r.ok);
-  $('teachmsg').textContent = r.ok ? `grid measured: markers ${Object.keys(body.markers).join(', ')}, corner fit ${body.corner_rms_mm.toFixed(1)} mm` : body.detail;
+  $('teachmsg').textContent = r.ok ? `grid measured: markers ${Object.keys(body.markers).join(', ')}, corner fit ${body.corner_rms_mm.toFixed(1)} mm` + (body.board ? ', chessboard found' : ', no chessboard seen') : body.detail;
+  pollTeach();
+};
+$('findboard').onclick = async () => {
+  const r = await call('/ui/teach/board', 'teachmsg');
+  if (r) { $('teachmsg').textContent = `chessboard found: ${r.n_targets} of its corners are touch points`; picked = false; }
   pollTeach();
 };
 $('torqueoff').onclick = async () => {

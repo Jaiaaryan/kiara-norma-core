@@ -23,6 +23,8 @@ from kiara.markers.table_tags import MARKER_M, TablePlane, _apply, _rigid, _squa
 
 GRID_FILE = CALIB_DIR / "table_grid.yaml"
 AFFINE_MIN_SAMPLES = 6
+# chessboard inner corners offered as touch targets (0-based column and row of the 9x6 pattern)
+BOARD_COLS, BOARD_ROWS = (0, 2, 4, 6, 8), (0, 3, 5)
 
 
 def _rot(deg: float) -> np.ndarray:
@@ -39,6 +41,7 @@ class Grid:
     points: dict[str, dict] = field(default_factory=dict)  # name -> {"grid": [x, y], "arm": [x, y]}
     roi: list[float] | None = None  # work area [xmin, ymin, xmax, ymax] in the grid frame; None = the marker rectangle
     skipped: list[str] = field(default_factory=list)  # touch targets the arm cannot reach
+    board: dict | None = None  # chessboard lying on the table: {"pattern": [cols, rows], "corners": [[x, y], ...]}
 
     @classmethod
     def from_plane(cls, plane: TablePlane, size: float = MARKER_M) -> "Grid":
@@ -58,13 +61,21 @@ class Grid:
         return (_rot(m["angle_deg"]) @ _square(self.size).T).T + m["center"]
 
     def targets(self) -> list[dict]:
-        """Points on the table that can be touched: every marker's centre cross, then the 4 corners of its black
-        square. id is 'm<marker>' for a centre and 'm<marker>c<1-4>' for a corner."""
-        out = [{"id": f"m{i}", "label": f"marker {i} centre", "grid": [float(v) for v in self.markers[i]["center"]]}
-               for i in sorted(self.markers)]
+        """Points on the table that can be touched. With a chessboard on the table: a spread of its inner corners
+        first (id 'b<col><row>'). Then every marker's centre cross ('m<marker>') and the 4 corners of its black
+        square ('m<marker>c<1-4>'). `group` says which belong together in a list."""
+        out = []
+        if self.board:
+            cols, rows = self.board["pattern"]
+            for r in BOARD_ROWS:
+                out += [{"id": f"b{c}{r}", "label": f"board c{c + 1} r{r + 1}", "group": f"board row {r + 1}",
+                         "grid": [float(v) for v in self.board["corners"][r * cols + c]]}
+                        for c in BOARD_COLS if c < cols and r < rows]
+        out += [{"id": f"m{i}", "label": f"marker {i} centre", "group": "marker centres",
+                 "grid": [float(v) for v in self.markers[i]["center"]]} for i in sorted(self.markers)]
         for i in sorted(self.markers):
-            out += [{"id": f"m{i}c{k + 1}", "label": f"marker {i} corner {k + 1}", "grid": [float(v) for v in c]}
-                    for k, c in enumerate(self.corners(i))]
+            out += [{"id": f"m{i}c{k + 1}", "label": f"marker {i} corner {k + 1}", "group": f"marker {i} corners",
+                     "grid": [float(v) for v in c]} for k, c in enumerate(self.corners(i))]
         return out
 
     def roi_box(self, margin: float = 0.01) -> list[float]:
@@ -122,7 +133,7 @@ class Grid:
         d = yaml.safe_load(path.read_text())
         return cls({int(i): m for i, m in d["markers"].items()}, d.get("marker_size_m", MARKER_M),
                    d.get("samples") or [], d.get("registration") or {}, d.get("points") or {}, d.get("roi"),
-                   d.get("skipped") or [])
+                   d.get("skipped") or [], d.get("board"))
 
     def save(self, path: Path = GRID_FILE) -> None:
         path.parent.mkdir(exist_ok=True)
@@ -133,7 +144,7 @@ class Grid:
                            "registration = grid -> arm (x_arm = R x_grid + t)",
             "marker_size_m": self.size, "markers": self.markers, "samples": self.samples,
             "registration": self.registration, "points": self.points, "roi": self.roi,
-            "skipped": self.skipped}, sort_keys=False))
+            "skipped": self.skipped, "board": self.board}, sort_keys=False))
 
 
 @dataclass
@@ -191,10 +202,10 @@ def draw_targets(img: np.ndarray, grid: Grid, view: WorldView, current: str | No
         cv2.circle(out, (u, v), 3 * k, color, -1)
         cv2.circle(out, (u, v), 3 * k, (0, 0, 0), 1)
         if t["id"] == current:
-            cv2.circle(out, (u, v), 14 * k, (0, 0, 255), 2 * k)
-            cv2.drawMarker(out, (u, v), (0, 0, 255), cv2.MARKER_CROSS, 44 * k, k)
-            cv2.putText(out, t["label"], (u + 16 * k, v - 16 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * k, (255, 255, 255), 3 * k)
-            cv2.putText(out, t["label"], (u + 16 * k, v - 16 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * k, (0, 0, 255), k)
+            cv2.circle(out, (u, v), 8 * k, (0, 0, 255), k)
+            cv2.drawMarker(out, (u, v), (0, 0, 255), cv2.MARKER_CROSS, 26 * k, k)
+            cv2.putText(out, t["label"], (u + 10 * k, v - 10 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * k, (255, 255, 255), 3 * k)
+            cv2.putText(out, t["label"], (u + 10 * k, v - 10 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * k, (0, 0, 255), k)
     return out
 
 

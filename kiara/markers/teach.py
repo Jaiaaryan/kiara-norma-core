@@ -65,6 +65,37 @@ def _overlay(grid: Grid, img, dets) -> None:
     cv2.imwrite(str(OVERLAY), cv2.resize(out, (1280, round(out.shape[0] * 1280 / out.shape[1]))))
 
 
+def _find_board(img, grid: Grid, dets) -> bool:
+    """Look for the chessboard in img and store its inner corners in grid coordinates (through the markers)."""
+    from kiara.camcal.intrinsics import PATTERN, find_corners  # local: only needed here
+
+    corners = find_corners(img)
+    if corners is None:
+        return False
+    H = grid.pixel_to_grid(dets)
+    pts = cv2.perspectiveTransform(corners.reshape(-1, 1, 2).astype(float), H).reshape(-1, 2)
+    grid.board = {"pattern": list(PATTERN), "corners": [[float(x), float(y)] for x, y in pts]}
+    return True
+
+
+def measure_board() -> dict:
+    """Find the chessboard lying on the table and offer some of its inner corners as touch targets.
+    Needs a clear view of the board and the markers. Touches of earlier board corners are dropped."""
+    grid = _need_grid()
+    img = CameraClient().grab("world")
+    dets = detect(img)
+    if not any(i in grid.markers for i in dets):
+        raise TeachError("none of the grid's markers is in view")
+    if not _find_board(img, grid, dets):
+        raise TeachError("no 9x6 chessboard seen: it must lie flat on the table, fully in the world camera's view")
+    grid.samples = [s for s in grid.samples if not str(s.get("target") or "").startswith("b")]
+    grid.skipped = [i for i in grid.skipped if not i.startswith("b")]
+    _refit(grid)
+    grid.save()
+    _overlay(grid, img, dets)
+    return {"board": True, "n_targets": sum(t["id"].startswith("b") for t in grid.targets())}
+
+
 def measure_grid(reset: bool = False) -> dict:
     """Detect the markers in a fresh world frame and store their layout as the grid."""
     old = Grid.load()
@@ -77,11 +108,13 @@ def measure_grid(reset: bool = False) -> dict:
         raise TeachError(f"need at least two markers in the world camera's view, saw {sorted(dets)}")
     plane = fit_plane(dets, (img.shape[1], img.shape[0]))
     grid = Grid.from_plane(plane)
-    if old and not old.samples:
+    if old:
         grid.roi = old.roi
+    board = _find_board(img, grid, dets)
     grid.save()
     _overlay(grid, img, dets)
-    return {"markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "corner_rms_mm": plane.corner_rms_mm}
+    return {"markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "corner_rms_mm": plane.corner_rms_mm,
+            "board": board}
 
 
 def _refit(grid: Grid) -> None:
@@ -210,7 +243,7 @@ def status() -> dict:
     targets = [t | {"state": "touched" if t["id"] in done else "skipped" if t["id"] in grid.skipped else "todo",
                     "residual_mm": res.get(t["label"]) if t["id"] in done else None} for t in grid.targets()]
     return {"grid": True, "markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "samples": grid.samples,
-            "targets": targets, "next": next((t["id"] for t in targets if t["state"] == "todo"), None),
+            "board": bool(grid.board), "targets": targets, "next": next((t["id"] for t in targets if t["state"] == "todo"), None),
             "registration": grid.registration, "points": grid.points, "roi": grid.roi_box(),
             "installed": H_FILE.exists(), "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM, "rms_mm": RMS_MM}
 
