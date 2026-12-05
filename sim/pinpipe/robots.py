@@ -65,15 +65,21 @@ def usb_serial(name: str) -> str:
     return load()[name]["usb_serial"]
 
 
-def joint_limits(name: str | None) -> dict:
+def joint_limits(name: str | None, measured: bool = True) -> dict:
     """Abweichende Gelenkgrenzen eines Roboters: Motornummer -> (unten, oben) in rad.
 
-    In robots.json als  "joint_limits": {"7": [-3.08669, 2.05521]}. Fehlt der
-    Eintrag, gelten für alle Motoren die Grenzen des Follower-Modells."""
+    Zuerst das, was die Anschlag-Kalibrierung gemessen hat (robot_calibration_<name>.json,
+    "joint_limits"; mit measured=False ausgelassen), darüber die Einträge aus robots.json,
+    z. B.  "joint_limits": {"7": [-3.08669, 2.05521]}. Für alle übrigen Motoren gelten
+    die Grenzen des Follower-Modells."""
     if name is None:
         return {}
-    return {int(motor): (float(low), float(high))
-            for motor, (low, high) in load()[name].get("joint_limits", {}).items()}
+    found = {}
+    path = file_for(name, "robot_calibration")
+    if measured and path.exists():
+        found.update(json.loads(path.read_text(encoding="utf-8")).get("joint_limits", {}))
+    found.update(load()[name].get("joint_limits", {}))
+    return {int(motor): (float(low), float(high)) for motor, (low, high) in found.items()}
 
 
 def no_stop_motors(name: str | None) -> tuple:

@@ -1,0 +1,11 @@
+Anschläge des rechten Arms, von Hand gemessen am 2026-12-05 (Ausgabe von calibrate).
+Übernehmen mit:  python robot_control.py --robot rechts stops stops_rechts.txt
+
+Motor  Schritte        gemessen   laut URDF
+  1      153 bis 1842    148.4°     177.7°  weicht ab: beide Anschläge erreicht?
+  2     3422 bis 5520    184.4°     184.7°  läuft über die Nahtstelle des Encoders
+  3     -786 bis 1477    198.9°     201.8°  läuft über die Nahtstelle des Encoders
+  4     -578 bis 1542    186.3°     200.9°  läuft über die Nahtstelle des Encoders
+  5     -821 bis 2980    334.1°     336.4°  läuft über die Nahtstelle des Encoders
+  6      -51 bis 1858    167.8°     180.0°  läuft über die Nahtstelle des Encoders
+  7      113 bis 3983    340.1°     340.1°  kein Anschlag: Bereich laut URDF um die Encoder-Mitte

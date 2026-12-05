@@ -37,6 +37,7 @@ haltender Arm hält also weiter, bis set_torque(False) gerufen wird.
 import argparse
 import json
 import math
+import re
 import struct
 import sys
 import threading
@@ -72,6 +73,7 @@ FOLLOWER_JOINT_LIMITS = (
 JOINT_LIMITS = FOLLOWER_JOINT_LIMITS
 _robot_option = ""  # " --robot NAME" für Hinweise in Meldungen
 _no_stop = ()       # Motoren ohne mechanischen Anschlag (robots.json: no_stop_motors)
+_robot_name = None  # Name aus robots.json, None = der eine unbenannte Roboter
 
 TICKS_PER_REV = 4096
 TICKS_PER_RAD = TICKS_PER_REV / (2 * math.pi)
@@ -103,6 +105,11 @@ POLL_S = 0.02
 ADDR_TORQUE_ENABLE = 40
 ADDR_ACCELERATION = 41   # 41 Beschleunigung, 42 Ziel, 44 Zeit, 46 Geschwindigkeit
 ADDR_PRESENT_POSITION = 56
+# Dauerhaft im Motor (EEPROM): Nullpunkt-Verschiebung, Betrag mit Vorzeichen in Bit 11.
+# Gemeldete Stellung = Encoder - Verschiebung. Schreiben nur mit geöffneter Sperre.
+ADDR_POSITION_OFFSET = 31
+ADDR_LOCK = 55           # 0 = EEPROM beschreibbar, 1 = gesperrt
+MAX_OFFSET = 2047
 
 INST_READ = 2
 INST_WRITE = 3
@@ -191,8 +198,10 @@ def use_robot(name: str | None) -> None:
     Schließt eine offene Verbindung zum bisherigen Roboter. None lässt alles,
     wie es ist (ein einzelner, unbenannter Roboter ohne robots.json)."""
     global USB_SERIAL, CALIBRATION_PATH, JOINT_LIMITS, _robot_option, _bus, _calibration, _no_stop
+    global _robot_name
     if name is None:
         return
+    _robot_name = name
     _no_stop = robots.no_stop_motors(name)
     serial_number = robots.usb_serial(name)
     overrides = robots.joint_limits(name)
@@ -205,6 +214,14 @@ def use_robot(name: str | None) -> None:
     JOINT_LIMITS = tuple(overrides.get(motor, limits)
                          for motor, limits in zip(MOTOR_IDS, FOLLOWER_JOINT_LIMITS))
     _robot_option = f" --robot {name}"
+
+
+def _nominal_limits() -> tuple:
+    """Gelenkgrenzen laut URDF, mit den in robots.json eingetragenen Abweichungen
+    (ohne das, was die Anschlag-Kalibrierung gemessen hat)."""
+    overrides = robots.joint_limits(_robot_name, measured=False)
+    return tuple(overrides.get(motor, limits)
+                 for motor, limits in zip(MOTOR_IDS, FOLLOWER_JOINT_LIMITS))
 
 
 def scan() -> None:
@@ -465,43 +482,170 @@ def calibrate() -> None:
         stop.set()
         thread.join()
 
+    _save_stops(low, high, "python robot_control.py calibrate (Anschläge von Hand gemessen)")
+
+
+def stops_from_table(path: str) -> None:
+    """Übernimmt eine schon gemessene Tabelle (Ausgabe von calibrate als Textdatei),
+    ohne dass die Anschläge neu abgefahren werden."""
+    low, high = {}, {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        found = re.match(r"\s*(\d)\s+(-?\d+)\s+bis\s+(-?\d+)", line)
+        if found:
+            low[int(found[1])], high[int(found[1])] = int(found[2]), int(found[3])
+    missing = [m for m in MOTOR_IDS if m not in low and m not in _no_stop]
+    if missing:
+        raise ValueError(f"{path}: Zeile für Motor {missing} fehlt")
+    input("Die Motoren 1 bis 7 werden kraftlos, der Arm sackt ab.\n"
+          "Arm ablegen oder festhalten und ruhig lassen, dann Enter ...")
+    set_torque(False)
+    now = _read_ticks()
+    for motor in MOTOR_IDS:
+        low.setdefault(motor, now[motor])
+        high.setdefault(motor, now[motor])
+        if motor not in _no_stop and not any(
+                low[motor] - 30 <= now[motor] + turn <= high[motor] + 30
+                for turn in (-TICKS_PER_REV, 0, TICKS_PER_REV)):
+            raise ValueError(f"Die Tabelle passt nicht zum Arm: Motor {motor} steht bei "
+                             f"{now[motor]}, gemessen waren {low[motor]} bis {high[motor]}. "
+                             "Anschläge neu messen (calibrate).")
+    _save_stops(low, high, f"python robot_control.py stops {Path(path).name} "
+                           "(Tabelle einer früheren Messung von Hand)")
+
+
+def _read_offset(bus, motor: int) -> int:
+    (word,) = struct.unpack("<H", bus.read(motor, ADDR_POSITION_OFFSET, 2))
+    return -(word & 0x7FF) if word & 0x800 else word & 0x7FF
+
+
+def _write_offset(bus, motor: int, offset: int) -> None:
+    word = (0x800 | -offset) if offset < 0 else offset
+    bus.write(motor, ADDR_LOCK, bytes([0]))
+    try:
+        bus.write(motor, ADDR_POSITION_OFFSET, struct.pack("<H", word))
+    finally:
+        bus.write(motor, ADDR_LOCK, bytes([1]))
+    if _read_offset(bus, motor) != offset:
+        raise IOError(f"Motor {motor} hat die Nullpunkt-Verschiebung nicht übernommen")
+
+
+def _wrap(value: float) -> int:
+    """Auf -2048 bis 2047 Schritte gefaltet."""
+    return (round(value) + TICKS_PER_REV // 2) % TICKS_PER_REV - TICKS_PER_REV // 2
+
+
+def _shift_zero(motor: int, shift: int) -> dict:
+    """Verschiebt den Nullpunkt eines Motors, sodass er ab jetzt shift Schritte
+    mehr meldet. Steht danach dauerhaft im Motor. Der Motor muss ruhig stehen.
+    Liefert die alte und die neue Verschiebung."""
+    bus = _connection()
+    bus.write(motor, ADDR_TORQUE_ENABLE, bytes([0]))
+    old = _read_offset(bus, motor)
+    before = _read_ticks()[motor]
+    try:
+        # gemeldete Stellung = Encoder - Verschiebung; zur Sicherheit auch andersherum
+        for sign in (-1, 1):
+            new = max(-MAX_OFFSET, min(MAX_OFFSET, _wrap(old + sign * shift)))
+            _write_offset(bus, motor, new)
+            time.sleep(0.05)
+            if abs(_wrap(_read_ticks()[motor] - before - shift)) <= 20:
+                return {"before": old, "now": new}
+    except IOError:
+        _write_offset(bus, motor, old)
+        raise
+    _write_offset(bus, motor, old)
+    raise IOError(f"Motor {motor}: Die Nullpunkt-Verschiebung wirkt nicht wie erwartet "
+                  "(bewegt sich der Arm?). Der alte Wert steht wieder im Motor.")
+
+
+def _save_stops(low: dict, high: dict, source: str) -> None:
+    """Gemessene Anschläge (fortlaufend gezählte Schritte) prüfen und speichern.
+
+    Der Maßstab bleibt echt (4096 Schritte je Umdrehung): Die Mitte des gemessenen
+    Bereichs liegt auf der Mitte des Gelenkbereichs laut URDF, und als Grenzen gilt,
+    was gemessen wurde (höchstens der Bereich des URDF). Liegt ein Bereich über der
+    Nahtstelle des Encoders, wird nach Rückfrage der Nullpunkt des Motors verschoben."""
+    global _calibration, JOINT_LIMITS
+    low, high = dict(low), dict(high)
+    nominal_limits = _nominal_limits()
     print("\nMotor  Schritte        gemessen   laut URDF")
-    problems = []
-    for motor, (lower, upper) in zip(MOTOR_IDS, JOINT_LIMITS):
-        measured = math.degrees((high[motor] - low[motor]) / TICKS_PER_RAD)
+    crossing, too_wide = [], []
+    for motor, (lower, upper) in zip(MOTOR_IDS, nominal_limits):
         nominal = math.degrees(upper - lower)
         note = ""
         if motor in _no_stop:
-            # Kein Anschlag: Bereich des Modells im echten Maßstab um die Encoder-Mitte
+            # Kein Anschlag: Bereich des Modells um die Encoder-Mitte
             half = (upper - lower) * TICKS_PER_RAD / 2
             low[motor] = round(TICKS_PER_REV / 2 - half)
             high[motor] = round(TICKS_PER_REV / 2 + half)
-            measured = nominal
             note = "  kein Anschlag: Bereich laut URDF um die Encoder-Mitte"
+        elif high[motor] - low[motor] > TICKS_PER_REV - 40:
+            note = "  mehr als eine Umdrehung"
+            too_wide.append(motor)
         elif low[motor] < 0 or high[motor] >= TICKS_PER_REV:
             note = "  läuft über die Nahtstelle des Encoders"
-            problems.append(motor)
-        elif abs(measured - nominal) > 6:
+            crossing.append(motor)
+        measured = math.degrees((high[motor] - low[motor]) / TICKS_PER_RAD)
+        if not note and abs(measured - nominal) > 6:
             note = "  weicht ab: beide Anschläge erreicht?"
         print(f"  {motor}    {low[motor]:5d} bis {high[motor]:4d}   "
               f"{measured:6.1f}°    {nominal:6.1f}°{note}")
-    if problems:
-        print(f"\nNicht gespeichert: Der Bereich von Motor {problems} liegt nicht "
-              "innerhalb einer Umdrehung des Encoders. Das kann dieses Modul nicht "
-              "abbilden.")
+    if too_wide:
+        print(f"\nNicht gespeichert: Motor {too_wide} wurde mehr als eine Umdrehung "
+              "gedreht. Hat er keinen Anschlag, gehört er in robots.json unter "
+              "\"no_stop_motors\".")
         return
-    print("\nDer gemessene Bereich wird linear auf die Gelenkgrenzen gelegt. Ein "
-          "Motor, der nicht\nan beiden Anschlägen war, liest danach falsche Winkel.")
-    if input("Speichern? j = ja, sonst verwerfen: ").strip().lower() != "j":
-        print("Verworfen.")
+    print("\nDie Mitte jedes gemessenen Bereichs wird auf die Mitte des Gelenkbereichs "
+          "gelegt. Wurde ein\nAnschlag nicht erreicht, liest der Motor danach um die "
+          "halbe fehlende Strecke falsch.")
+    if crossing:
+        print(f"\nMotor {crossing}: Der Bereich liegt über der Nahtstelle des Encoders, "
+              "so kann der Motor nicht fahren.\nAbhilfe: Der Nullpunkt dieser Motoren "
+              "wird verschoben. Das steht danach dauerhaft im Motor\n(die bisherigen "
+              "Werte kommen in die Kalibrierdatei). Andere Programme, die diesen Arm "
+              "kalibriert\nhaben, müssen ihn danach neu kalibrieren. Der Arm muss dabei "
+              "ruhig liegen.")
+        question = "Nullpunkte verschieben und speichern? j = ja, sonst nichts ändern: "
+    else:
+        question = "Speichern? j = ja, sonst verwerfen: "
+    if input(question).strip().lower() != "j":
+        print("Verworfen, nichts geändert.")
         return
+
+    shifted = {}
+    try:
+        for motor in crossing:
+            shift = _wrap(TICKS_PER_REV / 2 - (low[motor] + high[motor]) / 2)
+            shifted[str(motor)] = _shift_zero(motor, shift)
+            width = high[motor] - low[motor]
+            low[motor] = (low[motor] + shift) % TICKS_PER_REV
+            high[motor] = low[motor] + width
+    except IOError:
+        bus = _connection()
+        for motor, change in shifted.items():  # nichts halb Verschobenes zurücklassen
+            _write_offset(bus, int(motor), change["before"])
+        raise
+
+    ticks, limits = {}, {}
+    for motor, (lower, upper) in zip(MOTOR_IDS, nominal_limits):
+        half = min((high[motor] - low[motor]) / TICKS_PER_RAD, upper - lower) / 2
+        middle_ticks, middle = (low[motor] + high[motor]) / 2, (lower + upper) / 2
+        ticks[str(motor)] = [round(middle_ticks - half * TICKS_PER_RAD),
+                             round(middle_ticks + half * TICKS_PER_RAD)]
+        limits[str(motor)] = [round(middle - half, 5), round(middle + half, 5)]
     CALIBRATION_PATH.write_text(json.dumps({
         "created": datetime.now().isoformat(timespec="seconds"),
-        "source": "python robot_control.py calibrate (Anschläge von Hand gemessen)",
-        "ticks_at_limits": {str(m): [low[m], high[m]] for m in MOTOR_IDS},
+        "source": source,
+        "ticks_at_limits": ticks,
+        "joint_limits": limits,
+        "servo_zero_shifted": shifted,
     }, indent=2, ensure_ascii=False), encoding="utf-8")
     _calibration = None
+    JOINT_LIMITS = tuple(tuple(limits[str(motor)]) for motor in MOTOR_IDS)
     print(f"Gespeichert in {CALIBRATION_PATH.name}.")
+    if shifted:
+        print(f"Nullpunkt verschoben bei Motor {[int(m) for m in shifted]}. Jetzt das "
+              "Netzteil dieses Arms einmal aus- und wieder einschalten.")
 
 
 def _show_angles() -> None:
@@ -525,6 +669,9 @@ def main() -> None:
     torque = commands.add_parser("torque", help="Motoren haltend oder kraftlos schalten")
     torque.add_argument("state", choices=["on", "off"])
     commands.add_parser("calibrate", help="Anschläge von Hand neu messen")
+    stops = commands.add_parser("stops", help="Anschläge aus der gespeicherten Tabelle einer "
+                                              "früheren Messung übernehmen")
+    stops.add_argument("table", help="Textdatei mit der Tabelle, die calibrate ausgegeben hat")
     commands.add_parser("scan", help="angeschlossene Adapter und ihre Motoren zeigen")
     args = parser.parse_args()
     try:
@@ -539,6 +686,8 @@ def main() -> None:
             print("Motoren 1 bis 7 sind " + ("haltend." if args.state == "on" else "kraftlos."))
         elif args.command == "calibrate":
             calibrate()
+        elif args.command == "stops":
+            stops_from_table(args.table)
         else:
             _show_angles()
     except (OSError, RuntimeError, ValueError) as error:
