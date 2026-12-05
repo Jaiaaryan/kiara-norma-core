@@ -152,8 +152,12 @@
             <p id="dtarget">No spot chosen yet.</p>
           </li>
           <li id="d2">
-            <h3>Choose the height of the jaw tip above the table</h3>
-            <div class="row"><label><input type="number" id="dz" value="5" min="1" max="12" step="0.5"> cm</label></div>
+            <h3>Choose the height of the jaw tip above the table, and the speed</h3>
+            <div class="row">
+              <label>height <input type="number" id="dz" value="5" min="1" max="12" step="0.5"> cm</label>
+              <label>speed in the air <select id="dspeed"></select></label>
+            </div>
+            <p>The last 3 cm above the table always run slowly. The speed also applies to picks and places from the chat.</p>
           </li>
           <li id="d3">
             <h3>Drive</h3>
@@ -348,6 +352,13 @@ async function drive(url, what) {
 $('dgo').onclick = () => drive(`/ui/drive/go?x=${target.x}&y=${target.y}&z=${dz()}`, 'driving to the spot');
 $('dlow').onclick = () => drive(`/ui/drive/go?x=${target.x}&y=${target.y}&z=0.01`, 'lowering to 1 cm');
 $('dpark').onclick = () => drive('/ui/drive/park', 'parking');
+function showSpeed(s) {
+  $('dspeed').replaceChildren(...Object.entries(s.choices).map(([name, c]) => {
+    const o = document.createElement('option'); o.value = name; o.textContent = `${name} (${c.speed})`; o.selected = name === s.speed; return o;
+  }));
+}
+fetch('/ui/speed').then(r => r.json()).then(showSpeed).catch(() => {});
+$('dspeed').onchange = async () => { const r = await call(`/ui/speed?name=${$('dspeed').value}`, 'drivemsg'); if (r) { showSpeed(r); $('drivemsg').textContent = `speed in the air: ${r.speed}`; } };
 
 async function call(url, msgId) {
   const el = $(msgId);

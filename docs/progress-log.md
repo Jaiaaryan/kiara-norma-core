@@ -47,3 +47,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T13:38Z | P8 | ArmClient keeps all 8 motors powered (gripper-only commands dropped the arm); pick and place legs faster within 400/20 | | | (this commit) |
 | 2026-12-05T14:03Z | P3 | Fit takes up the base's yaw scale (5.3 mm rms on the 20 touches, was 8.9); Drive tab: click a point, the arm drives there | | | (this commit) |
 | 2026-12-05T14:12Z | P3 | Drive: settle step pulls the arm's reading onto the target (was 2-4 mm short of its own goal); guard clicks before the picture loads | | | (this commit) |
+| 2026-12-05T14:19Z | P8 | Speed choice in the Drive tab (slow 200, normal 400, fast 800 for legs above 3 cm); cap raised to 800/40 at the user's request | | | (this commit) |

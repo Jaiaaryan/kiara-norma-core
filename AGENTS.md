@@ -18,7 +18,7 @@ Hackathon workspace for a Norma-Core **ElRobot follower arm** (7+1 DoF, 8× Feet
 Taken from upstream `elrobot-ik-api/AGENTS.md`. They apply to scripts, MCP tools and chat.
 
 1. **Solve first, execute second.** `move-to` with `execute: false`. Check `reachable`, `collision` and `motor_steps`. Execute only when the user asked for the move.
-2. **Slow first moves:** `speed: 200, accel: 10`. Never above `speed 400 / accel 20` from our tools.
+2. **Slow first moves:** `speed: 200, accel: 10`. The last 3 cm above the table always run at that. Legs higher up run at the speed chosen in the console (slow 200 / 10, normal 400 / 20, fast 800 / 40; raised from 400 / 20 at the user's request on 2026-12-05). Never above `speed 800 / accel 40` from our tools.
 3. **Read the current pose** (`GET /api/v1/arms`) before any move.
 4. Collision checks know the arm and the table only. Approach objects from a pre-pose 3–5 cm away and never sweep straight through the scene.
 5. `stalled`: stop and look at a camera image. `timeout` or `unknown`: re-read `/arms` before doing anything else.

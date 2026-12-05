@@ -19,9 +19,11 @@ CAMERAS = {
     "wrist": os.environ.get("KIARA_WRIST_CAM", "aa4c8ea9314dc0a37e71742fe7c3d646"),
 }
 
-# Slow, safe motion. Never exceed MAX_* from our code.
+# Slow, safe motion near the table. Never exceed MAX_* from our code.
 SPEED, ACCEL = 200, 10
-MAX_SPEED, MAX_ACCEL = 400, 20
+MAX_SPEED, MAX_ACCEL = 800, 40
+# Speed for legs well above the table (pick_place: at or above SLOW_Z), by name. The console's speed choice picks one.
+TRAVEL_SPEEDS = {"slow": (200, 10), "normal": (400, 20), "fast": (800, 40)}
 
 VERTICAL_ROLL = -1.5708  # rpy roll that points the gripper straight down
 
