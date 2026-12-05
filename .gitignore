@@ -5,3 +5,4 @@ station_data/
 .venv/
 __pycache__/
 logs/
+data/calib/*/*.jpg

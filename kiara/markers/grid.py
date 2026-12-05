@@ -19,7 +19,7 @@ import numpy as np
 import yaml
 
 from kiara.config.settings import CALIB_DIR
-from kiara.markers.table_tags import MARKER_M, TablePlane, _apply, _rigid, _square
+from kiara.markers.table_tags import MARKER_M, TablePlane, _apply, _rigid, _square, detect
 
 GRID_FILE = CALIB_DIR / "table_grid.yaml"
 
@@ -36,6 +36,7 @@ class Grid:
     samples: list[dict] = field(default_factory=list)  # taught pairs: {"label", "grid": [x, y], "arm": [x, y], "z"}
     registration: dict = field(default_factory=dict)  # {"R", "t", "n_samples", "residual_mm", "scale"}
     points: dict[str, dict] = field(default_factory=dict)  # name -> {"grid": [x, y], "arm": [x, y]}
+    roi: list[float] | None = None  # work area [xmin, ymin, xmax, ymax] in the grid frame; None = the marker rectangle
 
     @classmethod
     def from_plane(cls, plane: TablePlane, size: float = MARKER_M) -> "Grid":
@@ -53,6 +54,13 @@ class Grid:
     def corners(self, i: int) -> np.ndarray:
         m = self.markers[i]
         return (_rot(m["angle_deg"]) @ _square(self.size).T).T + m["center"]
+
+    def roi_box(self, margin: float = 0.01) -> list[float]:
+        """The work area: the stored roi, else the rectangle around the markers' outer edges plus a margin."""
+        if self.roi:
+            return list(self.roi)
+        c = np.vstack([self.corners(i) for i in self.markers])
+        return [*(c.min(0) - margin).tolist(), *(c.max(0) + margin).tolist()]
 
     def pixel_to_grid(self, dets: dict[int, np.ndarray]) -> np.ndarray:
         """Homography image pixel -> grid metres from the markers seen in this frame."""
@@ -94,7 +102,7 @@ class Grid:
             return None
         d = yaml.safe_load(path.read_text())
         return cls({int(i): m for i, m in d["markers"].items()}, d.get("marker_size_m", MARKER_M),
-                   d.get("samples") or [], d.get("registration") or {}, d.get("points") or {})
+                   d.get("samples") or [], d.get("registration") or {}, d.get("points") or {}, d.get("roi"))
 
     def save(self, path: Path = GRID_FILE) -> None:
         path.parent.mkdir(exist_ok=True)
@@ -104,7 +112,49 @@ class Grid:
                            f"marker {ids[min(1, len(ids) - 1)]}, metres. samples = tool tip touched on grid points; "
                            "registration = grid -> arm (x_arm = R x_grid + t)",
             "marker_size_m": self.size, "markers": self.markers, "samples": self.samples,
-            "registration": self.registration, "points": self.points}, sort_keys=False))
+            "registration": self.registration, "points": self.points, "roi": self.roi}, sort_keys=False))
+
+
+@dataclass
+class WorldView:
+    """One world frame seen through the grid: pixel -> grid for this frame and the work area in pixels."""
+    H: np.ndarray  # pixel -> grid metres
+    poly: np.ndarray  # 4x2 work-area corners in pixels
+    box: tuple[int, int, int, int]  # x0, y0, x1, y1 of the crop that contains the work area
+    markers: list[int]  # grid markers seen in this frame
+
+    def inside(self, u: float, v: float) -> bool:
+        return cv2.pointPolygonTest(self.poly.astype(np.float32), (float(u), float(v)), False) >= 0
+
+    def to_grid(self, u: float, v: float) -> tuple[float, float]:
+        x, y = _apply(self.H, [[u, v]])[0]
+        return float(x), float(y)
+
+    def crop(self, img: np.ndarray) -> np.ndarray:
+        """The work area only: everything outside it blacked out, cut to its bounding box."""
+        mask = np.zeros(img.shape[:2], np.uint8)
+        cv2.fillConvexPoly(mask, np.round(self.poly).astype(np.int32), 255)
+        x0, y0, x1, y1 = self.box
+        return cv2.bitwise_and(img, img, mask=mask)[y0:y1, x0:x1]
+
+
+def world_view(img: np.ndarray, grid: Grid | None = None, dets: dict[int, np.ndarray] | None = None,
+               pad_px: int = 4) -> WorldView | None:
+    """None when there is no grid file or none of its markers is in the frame."""
+    grid = grid or Grid.load()
+    if grid is None:
+        return None
+    dets = detect(img) if dets is None else dets
+    seen = [i for i in sorted(dets) if i in grid.markers]
+    if not seen:
+        return None
+    H = grid.pixel_to_grid(dets)
+    x0, y0, x1, y1 = grid.roi_box()
+    poly = _apply(np.linalg.inv(H), [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+    h, w = img.shape[:2]
+    lo = np.clip(np.floor(poly.min(0)) - pad_px, 0, [w - 1, h - 1]).astype(int)
+    hi = np.clip(np.ceil(poly.max(0)) + pad_px, 1, [w, h]).astype(int)
+    return WorldView(H, poly, (int(lo[0]), int(lo[1]), int(hi[0]), int(hi[1])), seen)
 
 
 def draw(img: np.ndarray, grid: Grid, dets: dict[int, np.ndarray], step: float = 0.05, pad: float = 0.05) -> np.ndarray:

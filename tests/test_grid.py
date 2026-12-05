@@ -43,3 +43,20 @@ def test_fit_arm_and_round_trip(tmp_path):
     p = g.pixel_to_arm(corners()) @ [u, v, 1.0]
     assert np.allclose(p[:2] / p[2], R @ [0.05, -0.10] + t, atol=0.002)
     assert LAYOUT[0] == (0.0, 0.0, 0.0)
+
+
+def test_world_view_keeps_only_the_work_area():
+    from kiara.markers.grid import world_view
+
+    g = make_grid()
+    img = np.full((H, W, 3), 200, np.uint8)
+    v = world_view(img, g, corners())
+    assert v.markers == [0, 1, 2, 3]
+    inside = project([[0.10, 0.07, 0.0]])[0]  # between the markers
+    outside = project([[0.10, 0.40, 0.0]])[0]  # 20 cm beyond markers 1 and 3
+    assert v.inside(*inside) and not v.inside(*outside)
+    assert np.allclose(v.to_grid(*inside), [0.07, -0.10], atol=0.004)
+    cut = v.crop(img)
+    x0, y0, x1, y1 = v.box
+    assert cut.shape[:2] == (y1 - y0, x1 - x0) and cut.max() == 200 and (cut == 0).any()
+    assert world_view(img, g, {}) is None

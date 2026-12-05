@@ -8,6 +8,7 @@ from pathlib import Path
 
 import anyio
 import cv2
+import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 
@@ -16,7 +17,9 @@ from kiara.camera.client import CameraClient
 from kiara.detection.color_objects import find_color_blobs
 from kiara.detection.dark_objects import draw
 from kiara.mapping.table_homography import TableMapping
-from kiara.markers.grid import Grid, draw as draw_grid
+from kiara.camcal import intrinsics
+from kiara.markers import teach
+from kiara.markers.grid import Grid, draw as draw_grid, world_view
 from kiara.markers.table_tags import detect
 from kiara.toolcalls.recorder import RECORDER
 
@@ -31,26 +34,44 @@ def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 
-def _frame(role: str, overlay: bool) -> bytes:
+# What the last world frame was cut to, so a click on the displayed image maps back to full-frame pixels.
+_world: dict = {"box": None, "size": None, "view": None}
+
+
+def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool) -> bytes:
     img = _cam.grab(role)
+    view = world_view(img) if role == "world" else None
+    out = img
+    if chess:
+        out = intrinsics.draw_preview(out, role)
     if overlay:
+        blobs = find_color_blobs(img, "green", table_only=(role == "world"))
+        if roi and view:
+            blobs = [b for b in blobs if view.inside(b.u, b.v)]
+        out = draw(out, blobs)
+    if role == "world" and grid:
         mapping = TableMapping.load()
-        img = draw(img, find_color_blobs(img, "green", table_only=(role == "world")))
-        if role == "world" and mapping:
-            img = mapping.draw_grid(img)
-        elif role == "world" and (grid := Grid.load()) and (dets := detect(img)):
-            img = draw_grid(img, grid, dets)  # not tied to the arm yet: show the marker grid
-    if img.shape[1] > UI_WIDTH:  # display copy; the page maps clicks back with the frame's aspect, not its size
-        img = cv2.resize(img, (UI_WIDTH, round(img.shape[0] * UI_WIDTH / img.shape[1])), interpolation=cv2.INTER_AREA)
-    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if mapping:
+            out = mapping.draw_grid(out)
+        elif view:  # not tied to the arm yet: show the marker grid
+            out = draw_grid(out, Grid.load(), detect(img))
+    if role == "world":
+        cut = bool(roi and view)
+        if cut:
+            out = view.crop(out)
+        _world.update(box=view.box if cut else (0, 0, img.shape[1], img.shape[0]),
+                      size=(img.shape[1], img.shape[0]), view=view)
+    if out.shape[1] > UI_WIDTH:  # display copy; the page maps clicks back with the frame's aspect, not its size
+        out = cv2.resize(out, (UI_WIDTH, round(out.shape[0] * UI_WIDTH / out.shape[1])), interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 80])
     return jpg.tobytes()
 
 
 @router.get("/ui/frame/{role}.jpg")
-async def frame(role: str, overlay: int = 1) -> Response:
+async def frame(role: str, overlay: int = 1, grid: int = 1, roi: int = 0, chess: int = 0) -> Response:
     if role not in ("world", "wrist"):
         raise HTTPException(404, "camera is 'world' or 'wrist'")
-    data = await anyio.to_thread.run_sync(_frame, role, bool(overlay))
+    data = await anyio.to_thread.run_sync(_frame, role, bool(overlay), bool(grid), bool(roi), bool(chess))
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
@@ -69,11 +90,92 @@ async def state() -> dict:
 
 @router.get("/ui/pixel")
 def pixel(u: float, v: float, w: int, h: int) -> dict:
-    mapping = TableMapping.load()
-    if not mapping:
+    """A click at (u, v) on the displayed world image of size (w, h) -> grid and arm table coordinates."""
+    if not _world["box"]:
         return {"calibrated": False}
-    x, y = mapping.pixel_to_table(u, v, (w, h))
-    return {"calibrated": True, "x": round(x, 4), "y": round(y, 4)}
+    x0, y0, x1, y1 = _world["box"]
+    fu, fv = x0 + u * (x1 - x0) / w, y0 + v * (y1 - y0) / h  # full-frame pixel
+    out: dict = {"calibrated": False, "pixel": [round(fu, 1), round(fv, 1)]}
+    if _world["view"]:
+        out["grid"] = [round(c, 4) for c in _world["view"].to_grid(fu, fv)]
+    mapping = TableMapping.load()
+    if mapping:
+        x, y = mapping.pixel_to_table(fu, fv, _world["size"])
+        out |= {"calibrated": True, "x": round(x, 4), "y": round(y, 4)}
+    return out
+
+
+def _run(fn, *args):
+    """Run a teaching / calibration step; its refusals and arm errors become a 400 with the reason."""
+    try:
+        return fn(*args)
+    except (ValueError, ArmError, OSError, RuntimeError, httpx.HTTPError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/ui/teach")
+def teach_status() -> dict:
+    out = teach.status()
+    out["markers_in_view"] = _world["view"].markers if _world["view"] else []
+    return out
+
+
+@router.post("/ui/teach/grid")
+def teach_grid(reset: int = 0) -> dict:
+    return _run(teach.measure_grid, bool(reset))
+
+
+@router.post("/ui/teach/touch")
+def teach_touch(marker: int) -> dict:
+    return _run(teach.touch, marker)
+
+
+@router.post("/ui/teach/fit")
+def teach_fit() -> dict:
+    return _run(teach.fit)
+
+
+@router.post("/ui/teach/clear")
+def teach_clear() -> dict:
+    return _run(teach.clear)
+
+
+@router.post("/ui/teach/point")
+def teach_point(name: str, remove: int = 0) -> dict:
+    return _run(teach.remove_point if remove else teach.add_point, name)
+
+
+@router.post("/ui/torque")
+def torque(enabled: int) -> dict:
+    """Hold (1) or release (0) all motors. Releasing lets the arm fall: the page asks before sending 0."""
+    return _run(_arm.torque, bool(enabled))
+
+
+def _camera_role(role: str) -> str:
+    if role not in ("world", "wrist"):
+        raise HTTPException(404, "camera is 'world' or 'wrist'")
+    return role
+
+
+@router.get("/ui/camcal/{role}")
+def camcal_status(role: str) -> dict:
+    return intrinsics.status(_camera_role(role))
+
+
+@router.post("/ui/camcal/{role}/capture")
+def camcal_capture(role: str) -> dict:
+    return _run(lambda: intrinsics.capture(_camera_role(role), _cam.grab(role)))
+
+
+@router.post("/ui/camcal/{role}/calibrate")
+def camcal_calibrate(role: str, square_mm: float = 25.0) -> dict:
+    r = _run(intrinsics.calibrate, _camera_role(role), square_mm / 1000)
+    return {k: r[k] for k in ("camera", "n_views", "rms_px", "fx", "fy", "hfov_deg", "coverage", "per_view_px")}
+
+
+@router.post("/ui/camcal/{role}/clear")
+def camcal_clear(role: str) -> dict:
+    return intrinsics.clear(_camera_role(role))
 
 
 @router.get("/ui/calls")

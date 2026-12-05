@@ -11,6 +11,7 @@
 `touch` and `point` read the arm's own pose (GET /arms), so the arm can be hand-guided with torque off or driven
 there. `fit` needs at least 3 touches, all within 8 mm of the fit, before it installs
 calibration/world_table_homography.yaml (the file the UI grid, click-to-table and the MCP tools use).
+The same steps are buttons in the web UI (http://127.0.0.1:8030), which calls the functions below.
 """
 
 from __future__ import annotations
@@ -34,108 +35,137 @@ TABLE_Z_M = 0.02  # a tool tip higher than this is probably not touching the tab
 OVERLAY = REPO_ROOT / "docs" / "img" / "table_grid_overlay.png"
 
 
+class TeachError(ValueError):
+    pass
+
+
 def _need_grid() -> Grid:
     grid = Grid.load()
     if grid is None:
-        raise SystemExit(f"no {GRID_FILE.name} yet: run `teach grid` first")
+        raise TeachError(f"no {GRID_FILE.name} yet: measure the grid first")
     return grid
 
 
-def _tip() -> tuple[float, float, float]:
+def _tip() -> tuple[float, float, float, str | None]:
     p = ArmClient().state()["pose"]["position"]
-    if abs(p["z"]) > TABLE_Z_M:
-        print(f"warning: tool tip reads z {p['z'] * 1000:.0f} mm; is it touching the table?")
-    return p["x"], p["y"], p["z"]
+    warn = (f"tool tip reads z {p['z'] * 1000:.0f} mm; is it touching the table?"
+            if abs(p["z"]) > TABLE_Z_M else None)
+    return p["x"], p["y"], p["z"], warn
 
 
-def _overlay(grid: Grid, img=None, dets=None) -> None:
-    img = CameraClient().grab("world") if img is None else img
-    out = draw(img, grid, detect(img) if dets is None else dets)
+def _overlay(grid: Grid, img, dets) -> None:
+    out = draw(img, grid, dets)
     OVERLAY.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(OVERLAY), cv2.resize(out, (1280, round(out.shape[0] * 1280 / out.shape[1]))))
-    print(f"wrote {OVERLAY}")
 
 
-def cmd_grid(args) -> None:
+def measure_grid(reset: bool = False) -> dict:
+    """Detect the markers in a fresh world frame and store their layout as the grid."""
     old = Grid.load()
-    if old and old.samples and not args.reset:
-        raise SystemExit(f"{GRID_FILE.name} has {len(old.samples)} taught samples; `grid --reset` drops them "
-                         "(needed when a marker was moved)")
+    if old and old.samples and not reset:
+        raise TeachError(f"the grid has {len(old.samples)} taught touches; re-measuring drops them "
+                         "(needed when a marker was moved): confirm with reset")
     img = CameraClient().grab("world")
     dets = detect(img)
+    if len(dets) < 2:
+        raise TeachError(f"need at least two markers in the world camera's view, saw {sorted(dets)}")
     plane = fit_plane(dets, (img.shape[1], img.shape[0]))
     grid = Grid.from_plane(plane)
+    if old and not old.samples:
+        grid.roi = old.roi
     grid.save()
-    print(f"markers {sorted(dets)}; corner fit {plane.corner_rms_mm:.1f} mm rms")
-    for i, m in sorted(grid.markers.items()):
-        print(f"  marker {i}: grid x {m['center'][0]:+.3f}  y {m['center'][1]:+.3f}  turned {m['angle_deg']:+.1f} deg")
     _overlay(grid, img, dets)
+    return {"markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "corner_rms_mm": plane.corner_rms_mm}
 
 
-def cmd_touch(args) -> None:
+def touch(marker: int | None = None, grid_xy: tuple[float, float] | None = None) -> dict:
+    """The tool tip is on a marker's centre (or on grid_xy): pair that grid point with the arm's own x, y."""
     grid = _need_grid()
-    if (args.marker is None) == (args.grid is None):
-        raise SystemExit("give exactly one of --marker N or --grid X Y")
-    if args.marker is not None and args.marker not in grid.markers:
-        raise SystemExit(f"marker {args.marker} is not in the grid ({sorted(grid.markers)})")
-    g = grid.markers[args.marker]["center"] if args.marker is not None else args.grid
-    label = f"marker {args.marker}" if args.marker is not None else f"grid {g[0]:.3f} {g[1]:.3f}"
-    x, y, z = _tip()
+    if (marker is None) == (grid_xy is None):
+        raise TeachError("give exactly one of a marker id or a grid point")
+    if marker is not None and marker not in grid.markers:
+        raise TeachError(f"marker {marker} is not in the grid ({sorted(grid.markers)})")
+    g = grid.markers[marker]["center"] if marker is not None else grid_xy
+    label = f"marker {marker}" if marker is not None else f"grid {g[0]:.3f} {g[1]:.3f}"
+    x, y, z, warn = _tip()
     grid.samples = [s for s in grid.samples if s["label"] != label]  # touching a point again replaces it
     grid.samples.append({"label": label, "grid": [float(g[0]), float(g[1])], "arm": [x, y], "z": z,
                          "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     grid.save()
-    print(f"{label}: grid ({g[0]:+.3f}, {g[1]:+.3f}) <-> arm ({x:+.3f}, {y:+.3f}); {len(grid.samples)} samples")
+    return {"label": label, "grid": grid.samples[-1]["grid"], "arm": [x, y], "z": z, "warning": warn,
+            "n_samples": len(grid.samples)}
 
 
-def cmd_fit(args) -> None:
+def fit() -> dict:
+    """Fit grid -> arm from the touches; install the pixel -> arm table mapping when the touches agree."""
     grid = _need_grid()
-    reg = grid.fit_arm()
+    try:
+        reg = grid.fit_arm()
+    except ValueError as e:
+        raise TeachError(str(e)) from e
     grid.save()
-    for s, r in zip(grid.samples, reg["residual_mm"]):
-        print(f"  {s['label']:<22} residual {r:5.1f} mm")
-    print(f"{reg['n_samples']} samples; arm/grid size ratio {reg['scale']:.3f}")
     worst = max(reg["residual_mm"])
+    out = {"samples": [{"label": s["label"], "residual_mm": r} for s, r in zip(grid.samples, reg["residual_mm"])],
+           "scale": reg["scale"], "worst_mm": worst, "installed": False}
     if reg["n_samples"] < MIN_SAMPLES or worst > AGREE_MM:
-        print(f"not installed: needs >= {MIN_SAMPLES} samples within {AGREE_MM:.0f} mm "
-              f"(have {reg['n_samples']}, worst {worst:.1f} mm)")
-        return
+        out["message"] = (f"not installed: needs >= {MIN_SAMPLES} touches within {AGREE_MM:.0f} mm "
+                          f"(have {reg['n_samples']}, worst {worst:.1f} mm)")
+        return out
     img = CameraClient().grab("world")
     dets = detect(img)
+    try:
+        H = grid.pixel_to_arm(dets)
+    except ValueError as e:
+        raise TeachError(str(e)) from e
     if H_FILE.exists():
         H_FILE.with_name("world_table_homography.before.yaml").write_text(H_FILE.read_text())
     H_FILE.write_text(yaml.safe_dump({
         "description": "pixel (u, v) -> arm table point (x, y) [m], world camera, table level (z = 0); "
                        "from the marker grid + taught touches", "camera": "world",
-        "image_size": [img.shape[1], img.shape[0]], "H_pixel_to_table": grid.pixel_to_arm(dets).tolist(),
+        "image_size": [img.shape[1], img.shape[0]], "H_pixel_to_table": H.tolist(),
         "n_points": reg["n_samples"], "residual_mm_mean": sum(reg["residual_mm"]) / reg["n_samples"],
         "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": str(GRID_FILE.relative_to(REPO_ROOT))},
         sort_keys=False))
-    print(f"installed {H_FILE} (markers in view: {sorted(dets)})")
     _overlay(grid, img, dets)
+    out |= {"installed": True, "message": f"installed {H_FILE.name} (markers in view: {sorted(dets)})"}
+    return out
 
 
-def cmd_point(args) -> None:
+def add_point(name: str) -> dict:
+    """Store the spot the tool tip is on now under a name (grid and arm coordinates)."""
     grid = _need_grid()
     if not grid.registration:
-        raise SystemExit("no grid -> arm fit yet: run `teach fit` first")
-    x, y, z = _tip()
+        raise TeachError("no grid -> arm fit yet: touch at least 3 markers and fit first")
+    if not name.strip():
+        raise TeachError("the point needs a name")
+    x, y, _, warn = _tip()
     gx, gy = grid.to_grid(x, y)
-    grid.points[args.name] = {"grid": [gx, gy], "arm": [x, y]}
+    grid.points[name.strip()] = {"grid": [gx, gy], "arm": [x, y]}
     grid.save()
-    print(f"{args.name}: grid ({gx:+.3f}, {gy:+.3f})  arm ({x:+.3f}, {y:+.3f})")
+    return {"name": name.strip(), "grid": [gx, gy], "arm": [x, y], "warning": warn}
 
 
-def cmd_points(args) -> None:
-    for name, p in _need_grid().points.items():
-        print(f"{name:<16} grid ({p['grid'][0]:+.3f}, {p['grid'][1]:+.3f})  arm ({p['arm'][0]:+.3f}, {p['arm'][1]:+.3f})")
+def remove_point(name: str) -> dict:
+    grid = _need_grid()
+    grid.points.pop(name, None)
+    grid.save()
+    return {"points": grid.points}
 
 
-def cmd_clear(args) -> None:
+def clear() -> dict:
     grid = _need_grid()
     grid.samples, grid.registration = [], {}
     grid.save()
-    print("taught samples cleared")
+    return {"n_samples": 0}
+
+
+def status() -> dict:
+    grid = Grid.load()
+    if grid is None:
+        return {"grid": False}
+    return {"grid": True, "markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "samples": grid.samples,
+            "registration": grid.registration, "points": grid.points, "roi": grid.roi_box(),
+            "installed": H_FILE.exists(), "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM}
 
 
 def main() -> None:
@@ -143,19 +173,46 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("grid")
     g.add_argument("--reset", action="store_true", help="re-measure the marker layout and drop taught samples")
-    g.set_defaults(fn=cmd_grid)
     t = sub.add_parser("touch")
     t.add_argument("--marker", type=int, help="the tool tip is on this marker's centre")
     t.add_argument("--grid", type=float, nargs=2, metavar=("X", "Y"), help="the tool tip is on this grid point (m)")
-    t.set_defaults(fn=cmd_touch)
-    sub.add_parser("fit").set_defaults(fn=cmd_fit)
-    p = sub.add_parser("point")
-    p.add_argument("name")
-    p.set_defaults(fn=cmd_point)
-    sub.add_parser("points").set_defaults(fn=cmd_points)
-    sub.add_parser("clear").set_defaults(fn=cmd_clear)
+    sub.add_parser("fit")
+    sub.add_parser("point").add_argument("name")
+    sub.add_parser("points")
+    sub.add_parser("clear")
     args = ap.parse_args()
-    args.fn(args)
+    try:
+        if args.cmd == "grid":
+            r = measure_grid(args.reset)
+            print(f"markers {sorted(r['markers'])}; corner fit {r['corner_rms_mm']:.1f} mm rms")
+            for i, m in r["markers"].items():
+                print(f"  marker {i}: grid x {m['center'][0]:+.3f}  y {m['center'][1]:+.3f}  "
+                      f"turned {m['angle_deg']:+.1f} deg")
+            print(f"wrote {GRID_FILE} and {OVERLAY}")
+        elif args.cmd == "touch":
+            r = touch(args.marker, tuple(args.grid) if args.grid else None)
+            if r["warning"]:
+                print(f"warning: {r['warning']}")
+            print(f"{r['label']}: grid ({r['grid'][0]:+.3f}, {r['grid'][1]:+.3f}) <-> "
+                  f"arm ({r['arm'][0]:+.3f}, {r['arm'][1]:+.3f}); {r['n_samples']} samples")
+        elif args.cmd == "fit":
+            r = fit()
+            for s in r["samples"]:
+                print(f"  {s['label']:<22} residual {s['residual_mm']:5.1f} mm")
+            print(f"arm/grid size ratio {r['scale']:.3f}\n{r['message']}")
+        elif args.cmd == "point":
+            r = add_point(args.name)
+            print(f"{r['name']}: grid ({r['grid'][0]:+.3f}, {r['grid'][1]:+.3f})  "
+                  f"arm ({r['arm'][0]:+.3f}, {r['arm'][1]:+.3f})")
+        elif args.cmd == "points":
+            for name, p in _need_grid().points.items():
+                print(f"{name:<16} grid ({p['grid'][0]:+.3f}, {p['grid'][1]:+.3f})  "
+                      f"arm ({p['arm'][0]:+.3f}, {p['arm'][1]:+.3f})")
+        else:
+            clear()
+            print("taught samples cleared")
+    except TeachError as e:
+        raise SystemExit(str(e)) from e
 
 
 if __name__ == "__main__":

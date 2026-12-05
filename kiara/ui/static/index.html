@@ -50,6 +50,14 @@
   details { margin-top: 4px; } summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   pre { margin: 4px 0 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
   .empty { color: var(--muted); font-size: 13px; padding: 8px 2px; }
+  button, select, input[type=text], input[type=number] { font: inherit; font-size: 12px; color: var(--ink); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); } button:disabled { opacity: .5; cursor: default; }
+  button.done { border-color: var(--ok); color: var(--ok); } button.warn { color: var(--err); }
+  input[type=number] { width: 64px; } input[type=text] { width: 140px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 0 0 4px; }
+  .msg { font-family: var(--mono); font-size: 12px; margin-top: 8px; white-space: pre-wrap; }
+  .msg.err { color: var(--err); }
 </style>
 </head>
 <body>
@@ -59,6 +67,7 @@
   <span class="meta" id="calib"></span>
 </header>
 <main>
+  <div class="stack">
   <section class="panel">
     <h2>Cameras</h2>
     <div class="cams">
@@ -66,11 +75,58 @@
       <div class="cam"><img id="wrist" alt="wrist camera"></div>
     </div>
     <div class="row">
-      <label><input type="checkbox" id="overlay" checked> detections + table grid</label>
+      <label><input type="checkbox" id="overlay" checked> detections</label>
+      <label><input type="checkbox" id="grid" checked> table grid</label>
+      <label><input type="checkbox" id="roi"> work area only (crop to the markers)</label>
+    </div>
+    <div class="row">
       <span>Click the world image to read a table point:</span>
       <span class="readout" id="click">—</span>
     </div>
   </section>
+  <section class="panel">
+    <h2>Table grid and teaching</h2>
+    <div class="row" style="margin-top:0">
+      <span id="gridinfo">loading…</span>
+      <button id="measure">Measure grid from markers</button>
+    </div>
+    <p class="hint" style="margin-top:10px">Teach the arm where the grid is: hold the arm and release torque, put the closed jaw tip on a
+      marker's centre cross, press that marker's button. Do at least 3 markers, then fit.</p>
+    <div class="row">
+      <button id="torqueoff" class="warn">Release torque (arm drops)</button>
+      <button id="torqueon">Hold torque</button>
+    </div>
+    <div class="row" id="touches"></div>
+    <div class="row">
+      <button id="fit">Fit and install</button>
+      <button id="clear">Clear touches</button>
+    </div>
+    <div class="row">
+      <input type="text" id="pname" placeholder="point name, e.g. pad_a">
+      <button id="psave">Save point at the tool tip</button>
+    </div>
+    <div class="row" id="points"></div>
+    <div class="msg" id="teachmsg"></div>
+  </section>
+  <section class="panel">
+    <h2>Camera calibration (chessboard)</h2>
+    <p class="hint">Hold the 9×6 chessboard so the camera sees all of it. Take 20–30 views: near and far, tilted,
+      and reaching every corner of the image. Orange outlines show where stored views already are.</p>
+    <div class="row">
+      <label>camera <select id="ccam"><option>world</option><option>wrist</option></select></label>
+      <label>square <input type="number" id="csq" value="25" step="0.1"> mm</label>
+      <label><input type="checkbox" id="cshow"> show board detection</label>
+      <label><input type="checkbox" id="cauto"> auto-capture every 2 s</label>
+    </div>
+    <div class="row">
+      <button id="ccap">Capture view</button>
+      <button id="ccal">Calibrate</button>
+      <button id="cclear">Clear views</button>
+      <span id="cinfo"></span>
+    </div>
+    <div class="msg" id="cmsg"></div>
+  </section>
+  </div>
   <div class="stack">
     <section class="panel">
       <h2>Arm</h2>
@@ -85,12 +141,15 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const overlay = () => ($('overlay').checked ? 1 : 0);
+const on = (id) => ($(id).checked ? 1 : 0);
 
 function feed(role, everyMs) {
   const img = $(role);
   const next = () => setTimeout(load, everyMs);
-  function load() { img.src = `/ui/frame/${role}.jpg?overlay=${overlay()}&t=${Date.now()}`; }
+  function load() {
+    const chess = on('cshow') && $('ccam').value === role ? 1 : 0;
+    img.src = `/ui/frame/${role}.jpg?overlay=${on('overlay')}&grid=${on('grid')}&roi=${on('roi')}&chess=${chess}&t=${Date.now()}`;
+  }
   img.onload = next; img.onerror = () => setTimeout(load, 1500);
   load();
 }
@@ -98,12 +157,118 @@ feed('world', 250); feed('wrist', 250);
 
 $('world').addEventListener('click', async (e) => {
   const img = e.currentTarget, r = img.getBoundingClientRect();
-  const u = (e.clientX - r.left) * img.naturalWidth / r.width, v = (e.clientY - r.top) * img.naturalHeight / r.height;
+  // the picture is letterboxed inside the element when its shape is not 16:9 (cropped view)
+  const k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  const u = (e.clientX - r.left - (r.width - img.naturalWidth * k) / 2) / k;
+  const v = (e.clientY - r.top - (r.height - img.naturalHeight * k) / 2) / k;
+  if (u < 0 || v < 0 || u > img.naturalWidth || v > img.naturalHeight) return;
   const pin = $('pin'); pin.style.left = (e.clientX - r.left) + 'px'; pin.style.top = (e.clientY - r.top) + 'px'; pin.style.display = 'block';
   const res = await fetch(`/ui/pixel?u=${u}&v=${v}&w=${img.naturalWidth}&h=${img.naturalHeight}`).then(r => r.json());
-  $('click').textContent = res.calibrated ? `px (${u.toFixed(0)}, ${v.toFixed(0)}) → x ${res.x.toFixed(3)} m, y ${res.y.toFixed(3)} m`
-                                          : `px (${u.toFixed(0)}, ${v.toFixed(0)}) · not calibrated yet`;
+  const parts = [];
+  if (res.pixel) parts.push(`px (${res.pixel[0].toFixed(0)}, ${res.pixel[1].toFixed(0)})`);
+  if (res.grid) parts.push(`grid x ${(res.grid[0] * 100).toFixed(1)} cm, y ${(res.grid[1] * 100).toFixed(1)} cm`);
+  parts.push(res.calibrated ? `arm x ${res.x.toFixed(3)} m, y ${res.y.toFixed(3)} m` : 'arm: not taught yet');
+  $('click').textContent = parts.join(' · ');
 });
+
+async function call(url, msgId) {
+  const r = await fetch(url, {method: 'POST'});
+  const body = await r.json().catch(() => ({}));
+  const el = $(msgId);
+  el.classList.toggle('err', !r.ok);
+  if (!r.ok) { el.textContent = body.detail || `error ${r.status}`; return null; }
+  return body;
+}
+
+// --- table grid and teaching ---------------------------------------------------------------
+async function pollTeach() {
+  try {
+    const t = await fetch('/ui/teach').then(r => r.json());
+    const touches = $('touches'); touches.replaceChildren();
+    $('points').replaceChildren();
+    if (!t.grid) {
+      $('gridinfo').textContent = 'no grid yet';
+    } else {
+      const ids = Object.keys(t.markers);
+      $('gridinfo').textContent = `grid: markers ${ids.join(', ')} · in view now: ${t.markers_in_view.join(', ') || 'none'}`
+        + ` · arm link: ${t.installed ? 'installed' : 'not taught'}`;
+      const res = t.registration.residual_mm || [];
+      for (const id of ids) {
+        const i = t.samples.findIndex(s => s.label === `marker ${id}`);
+        const b = document.createElement('button');
+        b.textContent = i < 0 ? `Tip is on marker ${id}` : `Marker ${id} touched` + (res[i] != null ? ` (${res[i].toFixed(1)} mm)` : '');
+        if (i >= 0) b.classList.add('done');
+        b.onclick = async () => {
+          const r = await call(`/ui/teach/touch?marker=${id}`, 'teachmsg');
+          if (r) $('teachmsg').textContent = `${r.label}: arm x ${r.arm[0].toFixed(3)}, y ${r.arm[1].toFixed(3)}` + (r.warning ? `\nwarning: ${r.warning}` : '');
+          pollTeach.now();
+        };
+        touches.append(b);
+      }
+      for (const [name, p] of Object.entries(t.points)) {
+        const span = document.createElement('span'); span.className = 'readout';
+        span.textContent = `${name}: grid ${(p.grid[0] * 100).toFixed(1)}, ${(p.grid[1] * 100).toFixed(1)} cm · arm ${p.arm[0].toFixed(3)}, ${p.arm[1].toFixed(3)} m `;
+        const x = document.createElement('button'); x.textContent = 'remove';
+        x.onclick = async () => { await call(`/ui/teach/point?name=${encodeURIComponent(name)}&remove=1`, 'teachmsg'); pollTeach.now(); };
+        span.append(x); $('points').append(span);
+      }
+    }
+  } catch (err) { $('gridinfo').textContent = String(err.message || err); }
+}
+pollTeach.now = () => pollTeach();
+setInterval(pollTeach, 3000); pollTeach();
+
+$('measure').onclick = async () => {
+  let r = await fetch('/ui/teach/grid', {method: 'POST'});
+  if (r.status === 400 && confirm((await r.json()).detail + '\n\nRe-measure and drop the touches?')) r = await fetch('/ui/teach/grid?reset=1', {method: 'POST'});
+  const body = await r.json();
+  $('teachmsg').classList.toggle('err', !r.ok);
+  $('teachmsg').textContent = r.ok ? `grid measured: markers ${Object.keys(body.markers).join(', ')}, corner fit ${body.corner_rms_mm.toFixed(1)} mm` : body.detail;
+  pollTeach();
+};
+$('torqueoff').onclick = async () => {
+  if (!confirm('Releasing torque lets the arm fall. Are you holding the arm?')) return;
+  if (await call('/ui/torque?enabled=0', 'teachmsg')) $('teachmsg').textContent = 'torque released: guide the arm by hand';
+};
+$('torqueon').onclick = async () => { if (await call('/ui/torque?enabled=1', 'teachmsg')) $('teachmsg').textContent = 'torque on: the arm holds its pose'; };
+$('fit').onclick = async () => {
+  const r = await call('/ui/teach/fit', 'teachmsg');
+  if (r) $('teachmsg').textContent = r.samples.map(s => `${s.label}: ${s.residual_mm.toFixed(1)} mm`).join('\n')
+    + `\narm/grid size ratio ${r.scale.toFixed(3)}\n${r.message}`;
+  pollTeach();
+};
+$('clear').onclick = async () => { if (confirm('Forget all touches?') && await call('/ui/teach/clear', 'teachmsg')) $('teachmsg').textContent = 'touches cleared'; pollTeach(); };
+$('psave').onclick = async () => {
+  const r = await call(`/ui/teach/point?name=${encodeURIComponent($('pname').value)}`, 'teachmsg');
+  if (r) { $('teachmsg').textContent = `${r.name} saved` + (r.warning ? `\nwarning: ${r.warning}` : ''); $('pname').value = ''; }
+  pollTeach();
+};
+
+// --- camera calibration ------------------------------------------------------------------
+const cam = () => $('ccam').value;
+function showCal(s) {
+  const c = s.calibration;
+  $('cinfo').textContent = `${s.n_views} views (need ${s.min_views}), image coverage ${(s.coverage * 100).toFixed(0)}%`
+    + (c ? ` · calibrated: rms ${c.rms_px.toFixed(2)} px from ${c.n_views} views` : ' · not calibrated');
+}
+async function pollCal() { try { showCal(await fetch(`/ui/camcal/${cam()}`).then(r => r.json())); } catch (err) { /* next poll */ } }
+$('ccam').onchange = pollCal; pollCal();
+async function capture() {
+  const r = await call(`/ui/camcal/${cam()}/capture`, 'cmsg');
+  if (r) { showCal(r); $('cmsg').textContent = r.saved ? `view ${r.n_views} saved` : r.reason; }
+  return r;
+}
+$('ccap').onclick = capture;
+setInterval(async () => { if (on('cauto')) { const r = await capture(); if (r && r.n_views >= 30) $('cauto').checked = false; } }, 2000);
+$('cclear').onclick = async () => { if (confirm(`Delete all stored ${cam()} views?`)) { const r = await call(`/ui/camcal/${cam()}/clear`, 'cmsg'); if (r) { showCal(r); $('cmsg').textContent = 'views cleared'; } } };
+$('ccal').onclick = async () => {
+  const r = await call(`/ui/camcal/${cam()}/calibrate?square_mm=${$('csq').value}`, 'cmsg');
+  if (!r) return;
+  const worst = Object.entries(r.per_view_px).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, e]) => `${f} ${e.toFixed(2)}`).join(', ');
+  $('cmsg').textContent = `${r.camera}: rms ${r.rms_px.toFixed(2)} px from ${r.n_views} views (target below 0.5)\n`
+    + `fx ${r.fx.toFixed(0)}, fy ${r.fy.toFixed(0)} px, horizontal field of view ${r.hfov_deg.toFixed(0)}°\nworst views (px): ${worst}`;
+  pollCal();
+};
 
 const f3 = (n) => (n == null ? '—' : Number(n).toFixed(3));
 async function pollState() {

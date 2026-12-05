@@ -25,6 +25,7 @@ from kiara.detection.color_objects import COLORS, find_color_blobs
 from kiara.detection.dark_objects import draw, find_dark_blobs
 from kiara.manipulation import pick_place
 from kiara.mapping.table_homography import TableMapping
+from kiara.markers.grid import world_view
 from kiara.toolcalls.recorder import RECORDER
 
 INSTRUCTIONS = """You drive one ElRobot follower arm (7+1 DoF) on a white table, with a world camera that sees the
@@ -48,7 +49,10 @@ _mapping = TableMapping.load()
 
 
 def _detect(img, color: str):
-    return find_dark_blobs(img) if color == "dark" else find_color_blobs(img, color, table_only=True)
+    """World-camera objects; when the marker grid is known, only those inside its work area."""
+    blobs = find_dark_blobs(img) if color == "dark" else find_color_blobs(img, color, table_only=True)
+    view = world_view(img)
+    return [b for b in blobs if view.inside(b.u, b.v)] if view else blobs
 
 
 def recorded(fn):

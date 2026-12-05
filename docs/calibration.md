@@ -128,3 +128,30 @@ The link grid → arm is taught by touching, not by measuring with a ruler:
 If a marker is moved, run `teach grid --reset` and touch again. If only the camera moved, run `teach fit` again to refresh the installed mapping.
 
 Until the link is taught, the UI overlay shows the marker grid in grid coordinates.
+
+## Doing it from the web UI (2026-12-05)
+
+Everything above is also in the console at http://127.0.0.1:8030 (`bash scripts/run-mcp.sh`), so it is repeatable without a shell.
+
+**Cameras panel**
+
+- *detections*, *table grid*: overlays on the feeds. The grid is the marker grid until the arm link is taught, then the arm-frame grid.
+- *work area only*: the world view is cut to the work area (the rectangle around the markers' outer edges plus 1 cm; override with `roi: [xmin, ymin, xmax, ymax]` in `calibration/table_grid.yaml`). Everything outside is blacked out and detections outside it are dropped. The MCP tools `look` and `find_objects` always drop world detections outside the work area.
+- Clicking the world image reads the full-frame pixel, the grid coordinates and, once taught, the arm coordinates. It works in the cropped view too.
+
+**Table grid and teaching panel**
+
+1. *Measure grid from markers*: only needed the first time or after a marker moved (it asks before dropping touches).
+2. Hold the arm, press *Release torque* (it asks first; the arm drops when released).
+3. Put the closed jaw tip on a marker's centre cross and press *Tip is on marker N*. The button turns green. Repeat for at least 3 markers.
+4. *Fit and install*: shows each touch's residual and the arm/grid size ratio. Installs the mapping when every touch is within 8 mm. A bad touch can be redone by pressing its button again.
+5. *Hold torque* when done.
+6. *Save point at the tool tip*: type a name, put the tip on the spot, press. Points are listed with grid and arm coordinates.
+
+**Camera calibration panel** (`kiara/camcal/intrinsics.py`)
+
+1. Choose the camera, tick *show board detection* (coloured corners appear on that camera's feed when the whole 9×6 board is seen; orange outlines mark the views already stored).
+2. Tick *auto-capture every 2 s* and move the board: near and far, tilted about ±30°, into every corner of the image. A view is stored only when the whole board is seen and it differs from the stored views. It stops at 30 views. *Capture view* takes one by hand.
+3. Enter the measured square size and press *Calibrate*. Target RMS below 0.5 px. The three worst views are listed; if the RMS is high, *Clear views* and shoot again.
+
+Output: `calibration/{world,wrist}_cam.yaml` (K, distortion, RMS). Corner pixels are kept in `data/calib/<camera>/views.json`; the JPEGs next to it are gitignored. The intrinsics are not yet applied to the grid mapping (lens distortion is still ignored there); that is the next step once both cameras are calibrated.
