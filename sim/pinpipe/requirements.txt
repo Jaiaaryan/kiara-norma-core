@@ -1,0 +1,6 @@
+# Für die Skripte in diesem Ordner, falls sie nicht in der uv-Umgebung von sim/ laufen
+# (dort ist alles enthalten: cd sim && uv sync, dann uv run python pinpipe/goto_pin.py ...).
+numpy
+scipy
+opencv-python-headless>=4.8   # ArUco-Erkennung (cv2.aruco)
+pyserial
