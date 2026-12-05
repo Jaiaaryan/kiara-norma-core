@@ -2,6 +2,7 @@
 
     python calibrate_robot.py            # Punkte antippen und auswerten
     python calibrate_robot.py --refit    # gespeicherte Aufnahmen neu auswerten
+    python calibrate_robot.py --robot links   # bei mehreren Robotern (robots.json)
 
 Ablauf: Die Motoren werden kraftlos geschaltet (Arm festhalten!). Dann setzt
 man die Werkzeugspitze von Hand nacheinander auf nummerierte Ecken des
@@ -40,6 +41,7 @@ from scipy.optimize import least_squares
 from calibrate_table import DEFAULT_TABLE, load_table, table_homography, to_mm
 from camera import PHOTO_SOURCE, FrameSource
 from detect_markers import OUTPUT_DIR, save_image
+import robots
 from elrobot_kinematics import TOOL_OFFSET, Elrobot
 
 DEFAULT_TABLE_TO_ROBOT = Path(__file__).parent / "table_to_robot.json"
@@ -234,9 +236,11 @@ def collect_touches(robot, arm: Elrobot) -> list:
         print(f"  übernommen (Werkzeug {tilt:.0f} Grad gegen die Senkrechte geneigt)")
 
 
-def touch_by_hand(table: dict, arm: Elrobot) -> list | None:
+def touch_by_hand(table: dict, arm: Elrobot, robot_name: str | None) -> list | None:
     import robot_control as robot  # erst hier: öffnet den Anschluss zum Arm
     try:
+        if robot_name is not None:
+            robot.use_robot(robot_name)
         robot.read_joint_angles()
         input("Die Motoren 1 bis 7 werden kraftlos, der Arm sackt ab.\n"
               "Arm festhalten, dann Enter ...")
@@ -266,14 +270,26 @@ def main() -> int:
     ap.add_argument("--refit", action="store_true",
                     help="nicht neu antippen, sondern die gespeicherten Aufnahmen "
                          "neu auswerten")
-    ap.add_argument("--out", type=Path, default=DEFAULT_TABLE_TO_ROBOT)
+    ap.add_argument("--robot", help="Name des Roboters aus robots.json")
+    ap.add_argument("--out", type=Path, default=None,
+                    help="Zieldatei (Standard: table_to_robot.json bzw. "
+                         "table_to_robot_<name>.json)")
     args = ap.parse_args()
+    try:
+        robot_name = robots.resolve(args.robot)
+    except ValueError as e:
+        print(f"Abbruch: {e}")
+        return 1
+    if args.out is None:
+        args.out = robots.file_for(robot_name, "table_to_robot")
+    if robot_name is not None:
+        print(f"Roboter: {robot_name}")
 
     if not DEFAULT_TABLE.exists():
         print("Abbruch: table_calibration.json fehlt; zuerst calibrate_table.py ausführen.")
         return 1
     table = load_table(DEFAULT_TABLE)
-    arm = Elrobot()
+    arm = Elrobot(joint_limits=robots.joint_limits(robot_name))
 
     if args.refit:
         if not args.out.exists():
@@ -283,7 +299,7 @@ def main() -> int:
         touches = [(tuple(t["table_mm"]), np.array(t["angles"])) for t in stored["touches"]]
         table_created = stored.get("table_calibration_created")
     else:
-        touches = touch_by_hand(table, arm)
+        touches = touch_by_hand(table, arm, robot_name)
         if touches is None:
             return 1
         table_created = table.get("created")

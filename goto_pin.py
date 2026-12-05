@@ -3,6 +3,7 @@
     python goto_pin.py "der Schraubenkopf der Klemme für OUTPUT 2" --zoom
     python goto_pin.py "..." --zoom --dry-run        # nur planen, nichts fahren
     python goto_pin.py "..." --zoom --height 25 --hover 10
+    python goto_pin.py "..." --zoom --robot links    # bei mehreren Robotern (robots.json)
 
 Ablauf:
   1. Foto vom Handy. Der Arm muss dafür zurückgezogen sein: Ziel und
@@ -37,8 +38,8 @@ import sys
 import numpy as np
 
 import find_pin
-from calibrate_robot import (DEFAULT_TABLE_TO_ROBOT, height_above_table,
-                             load_table_to_robot, table_to_robot)
+import robots
+from calibrate_robot import height_above_table, load_table_to_robot, table_to_robot
 from calibrate_table import (DEFAULT_TABLE, load_table, point_at_height,
                              table_homography, to_mm)
 from camera import CAMERA_HEIGHT_MM, PHOTO_SOURCE, FrameSource
@@ -158,18 +159,27 @@ def main() -> int:
     ap.add_argument("--allow-low", action="store_true",
                     help="auch bei confidence=low fahren")
     ap.add_argument("--dry-run", action="store_true", help="nur planen, nicht fahren")
+    ap.add_argument("--robot", help="Name des Roboters aus robots.json")
     args = ap.parse_args()
     if args.hover < 0 or args.height < 0:
         print("Abbruch: --height und --hover dürfen nicht negativ sein.")
         return 1
+    try:
+        robot_name = robots.resolve(args.robot)
+    except ValueError as e:
+        print(f"Abbruch: {e}")
+        return 1
+    table_to_robot_path = robots.file_for(robot_name, "table_to_robot")
+    if robot_name is not None:
+        print(f"Roboter: {robot_name}")
 
     for path, script in ((DEFAULT_TABLE, "calibrate_table.py"),
-                         (DEFAULT_TABLE_TO_ROBOT, "calibrate_robot.py")):
+                         (table_to_robot_path, "calibrate_robot.py")):
         if not path.exists():
             print(f"Abbruch: {path.name} fehlt; zuerst {script} ausführen.")
             return 1
     table = load_table(DEFAULT_TABLE)
-    cal = load_table_to_robot(DEFAULT_TABLE_TO_ROBOT)
+    cal = load_table_to_robot(table_to_robot_path)
     if cal.get("table_calibration_created") != table.get("created"):
         print("Abbruch: Die Tisch-Kalibrierung wurde nach der Roboter-Kalibrierung "
               "neu gemacht. calibrate_robot.py noch einmal ausführen.")
@@ -212,8 +222,11 @@ def main() -> int:
 
     # 3: Weg planen
     import robot_control as robot  # erst hier: öffnet den Anschluss zum Arm
-    arm = Elrobot(tool_offset=cal["tool_offset"])
+    arm = Elrobot(tool_offset=cal["tool_offset"],
+                  joint_limits=robots.joint_limits(robot_name))
     try:
+        if robot_name is not None:
+            robot.use_robot(robot_name)
         start = np.array(robot.read_joint_angles())
     except (OSError, RuntimeError) as e:
         print(f"Abbruch: Roboter nicht erreichbar: {e}")

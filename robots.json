@@ -1,0 +1,9 @@
+{
+  "links": {
+    "usb_serial": "5B3E090139"
+  },
+  "rechts": {
+    "usb_serial": "5B3D049434",
+    "joint_limits": {"7": [-3.08669, 2.05521]}
+  }
+}

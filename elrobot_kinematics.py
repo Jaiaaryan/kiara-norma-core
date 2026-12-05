@@ -99,7 +99,10 @@ class IKResult:
 
 
 class Elrobot:
-    def __init__(self, urdf_path: Path = URDF_PATH, tool_offset=TOOL_OFFSET):
+    def __init__(self, urdf_path: Path = URDF_PATH, tool_offset=TOOL_OFFSET,
+                 joint_limits: dict | None = None):
+        """joint_limits: abweichende Grenzen einzelner Gelenke, Motornummer ->
+        (unten, oben) in rad, z. B. für einen Leader-Arm (siehe robots.py)."""
         self.tool_offset = np.asarray(tool_offset, dtype=float)
         joints = {j.find("child").get("link"): j
                   for j in ET.parse(urdf_path).getroot().findall("joint")}
@@ -128,6 +131,8 @@ class Elrobot:
         if names != ARM_JOINTS:
             raise ValueError(f"Unerwartete Gelenkkette im URDF: {names}")
         self.lower, self.upper = np.array(lower), np.array(upper)
+        for motor, (low, high) in (joint_limits or {}).items():
+            self.lower[motor - 1], self.upper[motor - 1] = low, high
 
         # URDF -> Roboter-Koordinaten: zur Basisachse schieben, -90 Grad um z
         self._T_world_urdf = np.eye(4)

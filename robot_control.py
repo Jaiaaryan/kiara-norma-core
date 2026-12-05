@@ -9,6 +9,12 @@
     python robot_control.py                # Winkel laufend anzeigen
     python robot_control.py torque off     # kraftlos schalten (oder: on)
     python robot_control.py calibrate      # Anschläge neu von Hand messen
+    python robot_control.py scan           # angeschlossene Adapter und ihre Motoren zeigen
+
+Mehrere Roboter: Namen und USB-Seriennummern stehen in robots.json (siehe
+robots.py). Dann wählt  --robot NAME  vor dem Befehl den Roboter, im Code
+robot.use_robot("NAME"). Jeder Roboter hat seine eigene Datei
+robot_calibration_<name>.json.
 
 Winkel in Radiant, Zählweise des URDF (elrobot_follower.urdf): Nullstellung =
 Arm senkrecht nach oben, Unterarm waagerecht nach vorn; ein positiver Winkel an
@@ -41,6 +47,8 @@ from pathlib import Path
 import serial
 from serial.tools import list_ports
 
+import robots
+
 # USB-Seriennummer des Adapters am Follower-Arm. Die COM-Nummer wechselt von
 # Start zu Start, die Seriennummer nicht. PORT (z. B. "COM16") hat Vorrang.
 USB_SERIAL = "5B3E090139"
@@ -51,7 +59,7 @@ CALIBRATION_PATH = Path(__file__).parent / "robot_calibration.json"
 
 MOTOR_IDS = (1, 2, 3, 4, 5, 6, 7)
 # Gelenkgrenzen in rad aus elrobot_follower.urdf (rev_motor_01 bis rev_motor_07)
-JOINT_LIMITS = (
+FOLLOWER_JOINT_LIMITS = (
     (-1.5509, 1.5509),
     (-1.6122, 1.6122),
     (-1.7610, 1.7610),
@@ -60,6 +68,9 @@ JOINT_LIMITS = (
     (-1.3775, 1.7641),
     (-3.2014, 2.7336),
 )
+# Grenzen des gewählten Roboters; use_robot trägt Abweichungen aus robots.json ein
+JOINT_LIMITS = FOLLOWER_JOINT_LIMITS
+_robot_option = ""  # " --robot NAME" für Hinweise in Meldungen
 
 TICKS_PER_REV = 4096
 TICKS_PER_RAD = TICKS_PER_REV / (2 * math.pi)
@@ -139,6 +150,55 @@ class _Bus:
         self._transfer(motor, INST_WRITE, bytes([address]) + data, 0)
 
 
+def use_robot(name: str | None) -> None:
+    """Wählt den Roboter aus robots.json, mit dem dieses Modul ab jetzt spricht.
+
+    Schließt eine offene Verbindung zum bisherigen Roboter. None lässt alles,
+    wie es ist (ein einzelner, unbenannter Roboter ohne robots.json)."""
+    global USB_SERIAL, CALIBRATION_PATH, JOINT_LIMITS, _robot_option, _bus, _calibration
+    if name is None:
+        return
+    serial_number = robots.usb_serial(name)
+    overrides = robots.joint_limits(name)
+    if _bus is not None:
+        _bus.serial.close()
+        _bus = None
+    _calibration = None
+    USB_SERIAL = serial_number
+    CALIBRATION_PATH = robots.file_for(name, "robot_calibration")
+    JOINT_LIMITS = tuple(overrides.get(motor, limits)
+                         for motor, limits in zip(MOTOR_IDS, FOLLOWER_JOINT_LIMITS))
+    _robot_option = f" --robot {name}"
+
+
+def scan() -> None:
+    """Zeigt alle USB-Seriell-Adapter und welche Motoren daran antworten.
+    Liest nur, bewegt nichts."""
+    names = {entry["usb_serial"]: name for name, entry in robots.load().items()}
+    ports = [p for p in list_ports.comports() if p.serial_number]
+    if not ports:
+        print("Kein USB-Seriell-Adapter gefunden. USB-Kabel und Netzteil prüfen.")
+        return
+    for port in ports:
+        label = names.get(port.serial_number, "nicht in robots.json")
+        try:
+            bus = _Bus(port.device)
+        except (OSError, serial.SerialException) as error:
+            print(f"{port.device}  Seriennummer {port.serial_number}  ({label}): "
+                  f"nicht zu öffnen ({error})")
+            continue
+        answering = []
+        for motor in range(1, 10):
+            try:
+                bus.read(motor, ADDR_PRESENT_POSITION, 2)
+                answering.append(motor)
+            except IOError:
+                pass
+        bus.serial.close()
+        print(f"{port.device}  Seriennummer {port.serial_number}  ({label}): "
+              f"Motoren {answering if answering else 'keine Antwort (Netzteil an?)'}")
+
+
 def _connection() -> _Bus:
     global _bus
     if _bus is None:
@@ -162,8 +222,8 @@ def _ticks_at_limits() -> list:
         try:
             data = json.loads(CALIBRATION_PATH.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            raise RuntimeError(f"{CALIBRATION_PATH.name} fehlt: zuerst "
-                               "'python robot_control.py calibrate' ausführen") from None
+            raise RuntimeError(f"{CALIBRATION_PATH.name} fehlt: zuerst 'python "
+                               f"robot_control.py{_robot_option} calibrate' ausführen") from None
         ranges = [tuple(data["ticks_at_limits"][str(motor)]) for motor in MOTOR_IDS]
         for motor, (low, high) in zip(MOTOR_IDS, ranges):
             if not 0 <= low < high < TICKS_PER_REV:
@@ -407,12 +467,18 @@ def _show_angles() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="ElRobot-Follower: ohne Befehl "
                                                  "die Winkel laufend anzeigen")
+    parser.add_argument("--robot", help="Name des Roboters aus robots.json")
     commands = parser.add_subparsers(dest="command")
     torque = commands.add_parser("torque", help="Motoren haltend oder kraftlos schalten")
     torque.add_argument("state", choices=["on", "off"])
     commands.add_parser("calibrate", help="Anschläge von Hand neu messen")
+    commands.add_parser("scan", help="angeschlossene Adapter und ihre Motoren zeigen")
     args = parser.parse_args()
     try:
+        if args.command == "scan":
+            scan()
+            return
+        use_robot(robots.resolve(args.robot))
         if args.command == "torque":
             if args.state == "off":
                 input("Der Arm sackt ab. Festhalten, dann Enter ...")
