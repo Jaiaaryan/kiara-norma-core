@@ -71,6 +71,7 @@ FOLLOWER_JOINT_LIMITS = (
 # Grenzen des gewählten Roboters; use_robot trägt Abweichungen aus robots.json ein
 JOINT_LIMITS = FOLLOWER_JOINT_LIMITS
 _robot_option = ""  # " --robot NAME" für Hinweise in Meldungen
+_no_stop = ()       # Motoren ohne mechanischen Anschlag (robots.json: no_stop_motors)
 
 TICKS_PER_REV = 4096
 TICKS_PER_RAD = TICKS_PER_REV / (2 * math.pi)
@@ -189,9 +190,10 @@ def use_robot(name: str | None) -> None:
 
     Schließt eine offene Verbindung zum bisherigen Roboter. None lässt alles,
     wie es ist (ein einzelner, unbenannter Roboter ohne robots.json)."""
-    global USB_SERIAL, CALIBRATION_PATH, JOINT_LIMITS, _robot_option, _bus, _calibration
+    global USB_SERIAL, CALIBRATION_PATH, JOINT_LIMITS, _robot_option, _bus, _calibration, _no_stop
     if name is None:
         return
+    _no_stop = robots.no_stop_motors(name)
     serial_number = robots.usb_serial(name)
     overrides = robots.joint_limits(name)
     if _bus is not None:
@@ -454,6 +456,9 @@ def calibrate() -> None:
     thread = threading.Thread(target=record, daemon=True)
     thread.start()
     try:
+        if _no_stop:
+            print(f"Motor {list(_no_stop)} hat keinen Anschlag und wird nicht gemessen: "
+                  "nicht nötig, ihn zu drehen.")
         input("Jeden Motor einzeln und langsam an BEIDE mechanischen Anschläge "
               "bewegen.\nReihenfolge egal. Danach Enter ...")
     finally:
@@ -466,7 +471,14 @@ def calibrate() -> None:
         measured = math.degrees((high[motor] - low[motor]) / TICKS_PER_RAD)
         nominal = math.degrees(upper - lower)
         note = ""
-        if low[motor] < 0 or high[motor] >= TICKS_PER_REV:
+        if motor in _no_stop:
+            # Kein Anschlag: Bereich des Modells im echten Maßstab um die Encoder-Mitte
+            half = (upper - lower) * TICKS_PER_RAD / 2
+            low[motor] = round(TICKS_PER_REV / 2 - half)
+            high[motor] = round(TICKS_PER_REV / 2 + half)
+            measured = nominal
+            note = "  kein Anschlag: Bereich laut URDF um die Encoder-Mitte"
+        elif low[motor] < 0 or high[motor] >= TICKS_PER_REV:
             note = "  läuft über die Nahtstelle des Encoders"
             problems.append(motor)
         elif abs(measured - nominal) > 6:

@@ -76,6 +76,17 @@ def joint_limits(name: str | None) -> dict:
             for motor, (low, high) in load()[name].get("joint_limits", {}).items()}
 
 
+def no_stop_motors(name: str | None) -> tuple:
+    """Motoren ohne mechanischen Anschlag (z. B. Motor 7 mit dem Tastspitzen-Halter).
+
+    In robots.json als  "no_stop_motors": [7]. Für sie misst die Anschlag-
+    Kalibrierung nichts: Sie bekommen den Bereich des Follower-Modells im echten
+    Maßstab um die Mitte des Encoders."""
+    if name is None:
+        return ()
+    return tuple(int(motor) for motor in load()[name].get("no_stop_motors", []))
+
+
 def file_for(name: str | None, stem: str) -> Path:
     """Kalibrierdatei eines Roboters, z. B. file_for("links", "table_to_robot")."""
     return FOLDER / (f"{stem}.json" if name is None else f"{stem}_{name}.json")
