@@ -1,0 +1,45 @@
+import numpy as np
+
+from kiara.markers.grid import Grid
+from kiara.markers.table_tags import fit_plane
+from tests.test_markers import H, LAYOUT, W, corners, project
+
+
+def make_grid() -> Grid:
+    return Grid.from_plane(fit_plane(corners(), (W, H), ref=2))
+
+
+def test_grid_frame_is_marker_0_towards_marker_1():
+    g = make_grid()
+    assert np.allclose(g.markers[0]["center"], [0, 0], atol=1e-9)
+    assert abs(g.markers[1]["center"][0] - 0.15) < 0.002 and abs(g.markers[1]["center"][1]) < 1e-9
+    # LAYOUT has marker 1 along +Y and marker 2 along +X, so in the grid frame marker 2 sits at -Y
+    assert np.allclose(g.markers[2]["center"], [0, -0.21], atol=0.002)
+
+
+def test_pixel_to_grid_from_a_single_marker():
+    g = make_grid()
+    Hpg = g.pixel_to_grid({3: corners()[3]})
+    u, v = project([[0.10, 0.05, 0.0]])[0]  # a table point, in the LAYOUT frame
+    p = Hpg @ [u, v, 1.0]
+    assert np.allclose(p[:2] / p[2], [0.05, -0.10], atol=0.004)
+
+
+def test_fit_arm_and_round_trip(tmp_path):
+    g = make_grid()
+    th, t = np.radians(160), np.array([0.30, 0.05])
+    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    for i, m in g.markers.items():
+        g.samples.append({"label": f"marker {i}", "grid": m["center"], "arm": (R @ m["center"] + t).tolist(), "z": 0.0})
+    reg = g.fit_arm()
+    assert max(reg["residual_mm"]) < 0.01 and abs(reg["scale"] - 1) < 1e-6
+    assert np.allclose(g.to_arm(0.1, -0.05), R @ [0.1, -0.05] + t)
+    assert np.allclose(g.to_grid(*g.to_arm(0.1, -0.05)), [0.1, -0.05])
+    g.save(tmp_path / "grid.yaml")
+    back = Grid.load(tmp_path / "grid.yaml")
+    assert back.markers.keys() == g.markers.keys() and np.allclose(back.to_arm(0.1, -0.05), g.to_arm(0.1, -0.05))
+    # pixel -> arm through the markers in view
+    u, v = project([[0.10, 0.05, 0.0]])[0]
+    p = g.pixel_to_arm(corners()) @ [u, v, 1.0]
+    assert np.allclose(p[:2] / p[2], R @ [0.05, -0.10] + t, atol=0.002)
+    assert LAYOUT[0] == (0.0, 0.0, 0.0)

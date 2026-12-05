@@ -104,3 +104,27 @@ Code changes for the bigger frames:
 - the UI shows a 960 px copy;
 - `look` sends the chat a 1280 px image (pixel coordinates in its text stay full-frame);
 - the wrist reference pixel is mapped by `to_ref_frame()`, which handles both 4:3 and 16:9 frames.
+
+## Marker grid and taught link to the arm (2026-12-05)
+
+The table grid is defined by the markers alone (`kiara/markers/grid.py`): origin at marker 0's centre, +X towards marker 1, Z up, metres. The marker layout is measured once from a world frame and stored in `calibration/table_grid.yaml`. After that, any frame that shows at least one marker gives pixel → grid, so the grid survives a moved camera as long as the markers stay where they are.
+
+Layout measured at 1920×1080 (corner fit 0.2 mm RMS): the four marker centres form a 149 × 366 mm rectangle. Overlay: [img/table_grid_overlay.png](img/table_grid_overlay.png) (5 cm cells, labels in cm, red = grid +X, green = grid +Y).
+
+The link grid → arm is taught by touching, not by measuring with a ruler:
+
+    uv run python -m kiara.markers.teach grid               # detect the markers, save the grid, draw the overlay
+    uv run python -m kiara.markers.teach touch --marker 1   # tool tip is on marker 1's centre cross: record it
+    uv run python -m kiara.markers.teach touch --grid 0.10 -0.05   # or on any point with known grid x y (m)
+    uv run python -m kiara.markers.teach fit                # grid -> arm; installs world_table_homography.yaml
+    uv run python -m kiara.markers.teach point pad_a        # name the spot the tool tip is on now
+    uv run python -m kiara.markers.teach points
+
+1. Put the closed jaw tip on a marker's centre cross (hand-guide with torque off while holding the arm, or drive it there) and run `touch --marker N`. The command reads the arm's own tool point from `GET /arms`; it never moves the arm.
+2. Repeat for at least 3 markers, 4 if the arm reaches them.
+3. `fit` finds the rotation and offset grid → arm and prints each touch's residual and the arm/grid size ratio (1.000 = the arm agrees with the markers on distances). With at least 3 touches all within 8 mm it installs `calibration/world_table_homography.yaml`, which turns on the arm-frame grid in the UI, click-to-table and `pixel_to_table`. Restart `run-mcp.sh` so the MCP tools load it.
+4. `point NAME` stores the current tool-tip position under a name (grid and arm coordinates) in `table_grid.yaml`.
+
+If a marker is moved, run `teach grid --reset` and touch again. If only the camera moved, run `teach fit` again to refresh the installed mapping.
+
+Until the link is taught, the UI overlay shows the marker grid in grid coordinates.

@@ -16,6 +16,8 @@ from kiara.camera.client import CameraClient
 from kiara.detection.color_objects import find_color_blobs
 from kiara.detection.dark_objects import draw
 from kiara.mapping.table_homography import TableMapping
+from kiara.markers.grid import Grid, draw as draw_grid
+from kiara.markers.table_tags import detect
 from kiara.toolcalls.recorder import RECORDER
 
 STATIC = Path(__file__).parent / "static"
@@ -36,6 +38,8 @@ def _frame(role: str, overlay: bool) -> bytes:
         img = draw(img, find_color_blobs(img, "green", table_only=(role == "world")))
         if role == "world" and mapping:
             img = mapping.draw_grid(img)
+        elif role == "world" and (grid := Grid.load()) and (dets := detect(img)):
+            img = draw_grid(img, grid, dets)  # not tied to the arm yet: show the marker grid
     if img.shape[1] > UI_WIDTH:  # display copy; the page maps clicks back with the frame's aspect, not its size
         img = cv2.resize(img, (UI_WIDTH, round(img.shape[0] * UI_WIDTH / img.shape[1])), interpolation=cv2.INTER_AREA)
     ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])

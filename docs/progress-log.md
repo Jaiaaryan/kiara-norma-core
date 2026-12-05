@@ -27,3 +27,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T10:10Z | P0 | station.yaml: formats entries are {format: ...} objects (Station config schema) | | | (this commit) |
 | 2026-12-05T10:12Z | P0 | Cameras now 640x480@30 (pinned 1440x1080 420v, full 4:3 view); Station restarted | | | (this commit) |
 | 2026-12-05T10:15Z | P0 | World camera at its best mode: 1920x1080@30 unresized (same scale as 1440x1080, wider view); 1080p-aware detection, UI, look, wrist ref | | | (this commit) |
+| 2026-12-05T10:29Z | P3 | Marker grid on the table (origin marker 0, +X to marker 1), teach CLI to tie it to the arm by touching marker centres, UI shows the grid | | | (this commit) |

@@ -1,0 +1,28 @@
+description: Table grid from ArUco DICT_4X4_50 markers; origin = marker 0 centre,
+  +X towards marker 1, metres. samples = tool tip touched on grid points; registration
+  = grid -> arm (x_arm = R x_grid + t)
+marker_size_m: 0.08
+markers:
+  0:
+    center:
+    - -0.0
+    - 0.0
+    angle_deg: 90.09871459975727
+  1:
+    center:
+    - 0.14906573057686853
+    - -1.7889335846010823e-18
+    angle_deg: 90.42848856742444
+  2:
+    center:
+    - -0.0006979162759869373
+    - 0.36459337254224605
+    angle_deg: 90.91912543739647
+  3:
+    center:
+    - 0.14860256146681455
+    - 0.3669799782926177
+    angle_deg: 90.66595961035387
+samples: []
+registration: {}
+points: {}
