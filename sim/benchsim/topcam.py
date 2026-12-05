@@ -33,6 +33,20 @@ def calib_path(bench_id: str) -> Path:
     return CONFIG_DIR / f"topcam_{bench_id}.json"
 
 
+def url_path(bench_id: str) -> Path:
+    """Top-camera URL set from the app (Settings -> Top camera): the phone's IP changes with the WiFi."""
+    return CONFIG_DIR / f"topcam_url_{bench_id}.txt"
+
+
+def apply_url(cfg: dict) -> dict:
+    p = url_path(cfg.get("bench", {}).get("id", ""))
+    cam = cfg.get("cameras", {}).get("overview")
+    if not p.exists() or not cam or not cam.get("real"):
+        return cfg
+    url = p.read_text().strip()
+    return {**cfg, "cameras": {**cfg["cameras"], "overview": {**cam, "real": {**cam["real"], "url": url}}}} if url else cfg
+
+
 def template_path(board_id: str) -> Path:
     return CONFIG_DIR / "templates" / f"{board_id}_top.png"
 
@@ -618,6 +632,7 @@ def fixture_to_world(cfg: dict, p_mm) -> list[float]:
 def apply_calibration(cfg: dict) -> dict:
     """bench config + sim/config/topcam_<bench>.json -> measured marker layout and the overview camera at the
     calibrated pose / FOV, so the twin renders what the real top camera sees."""
+    cfg = apply_url(cfg)
     p = calib_path(cfg.get("bench", {}).get("id", ""))
     cam = cfg.get("cameras", {}).get("overview")
     if not p.exists() or not cam or not cam.get("real"):

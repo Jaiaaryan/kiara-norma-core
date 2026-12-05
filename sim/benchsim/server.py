@@ -794,6 +794,29 @@ def topcam_follow(req: FollowReq):
     return {"ok": True, "follow": tracker.follow}
 
 
+class UrlReq(BaseModel):
+    url: str
+
+
+@app.post("/api/topcam/url")
+def topcam_url(req: UrlReq):
+    """Point the top camera at a new address (IP Webcam: http://<phone ip>:8080/shot.jpg); saved per bench."""
+    c = _topcam_cfg()
+    url = req.url.strip()
+    if url and "://" not in url:
+        url = f"http://{url}"
+    if url and not url.rstrip("/").endswith(".jpg"):   # bare host[:port] -> IP Webcam snapshot
+        url = url.rstrip("/") + ("" if ":" in url.split("://", 1)[1] else ":8080") + "/shot.jpg"
+    try:
+        img = topcam.fetch(url, timeout=4)
+        size = [int(img.shape[1]), int(img.shape[0])]
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "url": url, "error": f"no picture from {url}: {e}"}
+    topcam.url_path(sim.cfg["bench"]["id"]).write_text(url + "\n")
+    c["url"] = url
+    return {"ok": True, "url": url, "size": size}
+
+
 class TemplateReq(BaseModel):
     corners_mm: list[list[float]] | None = None   # board BL, BR, TR, TL in fixture mm (default: last tracked pose)
 

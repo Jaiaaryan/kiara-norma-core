@@ -239,3 +239,42 @@ export function ArmTeach() {
     </Section>
   );
 }
+
+/** Top camera address (phone with IP Webcam on the WiFi): its IP changes per network, so it is set here. */
+export function TopCamUrl({ url }: { url?: string }) {
+  const [v, setV] = useState(url ?? "");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setV(url ?? ""), [url]);
+  const save = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await simPost<{ ok: boolean; url: string; size?: number[]; error?: string }>("/api/topcam/url", { url: v });
+      setMsg(r.ok ? { ok: true, text: `ok · ${r.size?.join("×")} from ${r.url}` } : { ok: false, text: r.error ?? "failed" });
+      if (r.ok) setV(r.url);
+    } catch (e) {
+      setMsg({ ok: false, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mb-2">
+      <div className="flex gap-2 items-center">
+        <span className="t-span text-[11px] text-grey w-[110px] shrink-0">camera url</span>
+        <input
+          className="flex-1 bg-transparent border border-grey text-white text-[11px] px-2 py-1"
+          value={v}
+          placeholder="phone IP from IP Webcam, e.g. 10.172.200.15"
+          onChange={(e) => setV(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && save()}
+        />
+        <Btn size="sm" disabled={busy || !v.trim()} onClick={save}>
+          {busy ? "Testing…" : "Use"}
+        </Btn>
+      </div>
+      {msg && <div className={`text-[11px] mt-1 ${msg.ok ? "text-green" : "text-red"}`}>{msg.text}</div>}
+    </div>
+  );
+}

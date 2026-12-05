@@ -104,8 +104,10 @@ export function loopBlocker(b = useBench.getState(), cams = useSettings.getState
   if (b.state.mode === "real") {
     if (!b.state.hardware?.connected || !b.state.hardware.arms.length) return "Connect the physical ElRobots (Settings -> Real robot).";
     if (!b.aiConfigured) return "Configure OpenAI for physical camera readings and repairs.";
-    if (!cams.overview.enabled || !cams.overview.deviceId) return "Assign the overview USB camera in Settings.";
-    if ((!b.scene.instruments?.dmm?.scpi || !useSettings.getState().useInstrumentApi) && (!cams.dmm.enabled || !cams.dmm.deviceId)) return "Assign the multimeter USB camera in Settings.";
+    // The WiFi top camera (cameras.overview.real.url) covers the board and the multimeter; USB cameras are optional.
+    const topCam = !!b.scene.cameras.overview?.real?.url;
+    if (!topCam && (!cams.overview.enabled || !cams.overview.deviceId)) return "Assign the overview USB camera in Settings.";
+    if (!topCam && (!b.scene.instruments?.dmm?.scpi || !useSettings.getState().useInstrumentApi) && (!cams.dmm.enabled || !cams.dmm.deviceId)) return "Assign the multimeter USB camera in Settings.";
   }
   return null;
 }

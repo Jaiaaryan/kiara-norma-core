@@ -9,7 +9,7 @@ import { useBench, useSettings } from "@/lib/store";
 import type { CameraRole } from "@/lib/types";
 import { BenchPage } from "../BenchPage";
 import { Btn, Group, Row, Section, Segmented } from "../kit";
-import { ArmTeach, RealRobot } from "./RobotSetup";
+import { ArmTeach, RealRobot, TopCamUrl } from "./RobotSetup";
 
 const ROLE_INFO: Record<CameraRole, string> = {
   overview: "sees the markers and the board · ArUco fixture + PCB localisation",
@@ -336,7 +336,7 @@ function TopCam() {
         </div>
       }
     >
-      <Row k="stream" v={st.url} />
+      <TopCamUrl url={st.url} />
       <Row k="source" v={st.source === "real" ? "REAL: top camera drives the twin (View bar: Cam)" : "twin render (View bar: Cam -> real)"} accent={st.source === "real"} />
       <Row k="tracker" v={s?.state === "ok" ? `ok · markers ${s.markers_used?.join(",") || "calib pose"}` : (s?.state ?? "-") + (s?.error ? `: ${s.error}` : "")} accent={s?.state === "ok"} />
       <Row

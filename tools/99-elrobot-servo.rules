@@ -1,0 +1,4 @@
+# ElRobot servo bus adapters (WCH CH343, "USB Single Serial") readable by any local user, so NormaCore Station
+# can open them without the dialout group. Install: sudo cp tools/99-elrobot-servo.rules /etc/udev/rules.d/ &&
+# sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", MODE="0666", SYMLINK+="elrobot-%s{serial}"

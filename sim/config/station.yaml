@@ -1,0 +1,11 @@
+# NormaCore Station config for the twin (bench.sh starts Station with it when the servo adapter is plugged in).
+# Servo buses only: the USB cameras stay free for the web app (browser getUserMedia, Settings -> Cameras).
+# robot/station.yaml is the kiara console's variant (Station also captures the cameras there).
+drivers:
+  st3215:
+    enabled: true
+    current-threshold: 100
+    deadband: 20
+  system-info: true
+  usb-video:
+    enabled: false
