@@ -15,8 +15,8 @@ ARM_ID = os.environ.get("KIARA_ARM_ID", "5B3E090139")
 
 # Station camera ids (see docs/calibration.md).
 CAMERAS = {
-    "world": os.environ.get("KIARA_WORLD_CAM", "efd6933351072d2a8004e1cffb19adb3"),
-    "wrist": os.environ.get("KIARA_WRIST_CAM", "8a254c065fa9d880e991a116b63228cc"),
+    "world": os.environ.get("KIARA_WORLD_CAM", "9ea4cacd5be94751e1eea7be90bcf628"),
+    "wrist": os.environ.get("KIARA_WRIST_CAM", "aa4c8ea9314dc0a37e71742fe7c3d646"),
 }
 
 # Slow, safe motion. Never exceed MAX_* from our code.
