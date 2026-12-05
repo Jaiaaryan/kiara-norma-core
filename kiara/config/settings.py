@@ -21,9 +21,11 @@ CAMERAS = {
 
 # Slow, safe motion near the table. Never exceed MAX_* from our code.
 SPEED, ACCEL = 200, 10
-MAX_SPEED, MAX_ACCEL = 800, 40
-# Speed for legs well above the table (pick_place: at or above SLOW_Z), by name. The console's speed choice picks one.
-TRAVEL_SPEEDS = {"slow": (200, 10), "normal": (400, 20), "fast": (800, 40)}
+MAX_SPEED, MAX_ACCEL = 1200, 60
+# Speed for legs well above the table (pick_place: at or above SLOW_Z): any value from SPEED to MAX_SPEED, set in the
+# console. The acceleration follows it at ACCEL_PER_SPEED (200 -> 10, 400 -> 20, 1200 -> 60).
+TRAVEL_SPEED = 400
+ACCEL_PER_SPEED = 0.05
 
 VERTICAL_ROLL = -1.5708  # rpy roll that points the gripper straight down
 

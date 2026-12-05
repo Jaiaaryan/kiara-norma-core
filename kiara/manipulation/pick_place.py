@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 
 from kiara.arm.client import ArmClient, ArmError
-from kiara.config.settings import ACCEL, PARK, READY, SPEED, TRAVEL_SPEEDS, Pose
+from kiara.config.settings import ACCEL, ACCEL_PER_SPEED, MAX_SPEED, PARK, READY, SPEED, TRAVEL_SPEED, Pose
 
 PRE_Z = 0.06  # approach height of the tool point above the table
 GRIP_Z = 0.008  # tool point (jaw tip edge) height when gripping a small object on the table
@@ -29,7 +29,7 @@ STEP_Z_HIGH = 0.02
 TRAVEL_ZS = (0.08, 0.07, 0.06, 0.05, 0.04)  # heights tried, highest first, for crossing the table
 STEP_XY = 0.04  # metres per waypoint when crossing the table (at the fast speed)
 OFF_TARGET = 0.015  # metres: a move that stops ('stalled') further than this from its target is blocked, not just short
-travel_speed = "normal"  # which of TRAVEL_SPEEDS the legs above SLOW_Z use; set_travel_speed() changes it
+travel_speed = TRAVEL_SPEED  # servo speed of the legs above SLOW_Z; set_travel_speed() changes it
 SETTLE_TOL = 0.001  # metres: settle() stops when the arm reads this close to the target
 SETTLE_MAX = 0.012  # metres: the most settle() shifts a command to pull the arm onto the target
 CONTACT_Z = 0.006  # metres above the commanded height at which a stalled descent counts as touching something
@@ -59,7 +59,7 @@ def _move(arm: ArmClient, p: Pose, log: StepLog, name: str, fast: bool = False) 
     """One executed move. fast: the upper speed limit, for legs well above the table. A 'stalled' move is accepted
     when the tool point still ended within OFF_TARGET of the target (loaded servos stop a little short); further
     off, something is in the way and the sequence stops."""
-    speed, accel = TRAVEL_SPEEDS[travel_speed] if fast else (SPEED, ACCEL)
+    speed, accel = (travel_speed, round(travel_speed * ACCEL_PER_SPEED)) if fast else (SPEED, ACCEL)
     r = log.add(name, arm.move_to(p, execute=True, speed=speed, accel=accel))
     status = r["motion"]["status"]
     if status in ("timeout", "unknown"):
@@ -71,13 +71,13 @@ def _move(arm: ArmClient, p: Pose, log: StepLog, name: str, fast: bool = False) 
     return r
 
 
-def set_travel_speed(name: str) -> str:
-    """Choose the speed of the legs above SLOW_Z for every later move in this process. The last SLOW_Z above the
-    table always runs at SPEED / ACCEL."""
+def set_travel_speed(speed: int) -> int:
+    """Choose the servo speed (SPEED..MAX_SPEED) of the legs above SLOW_Z for every later move in this process.
+    The last SLOW_Z above the table always runs at SPEED / ACCEL."""
     global travel_speed
-    if name not in TRAVEL_SPEEDS:
-        raise ValueError(f"speed is one of {list(TRAVEL_SPEEDS)}")
-    travel_speed = name
+    if not SPEED <= speed <= MAX_SPEED:
+        raise ValueError(f"speed is a number from {SPEED} to {MAX_SPEED}")
+    travel_speed = int(speed)
     return travel_speed
 
 

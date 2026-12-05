@@ -21,7 +21,7 @@ from kiara.detection.dark_objects import draw
 from kiara.mapping.table_homography import TableMapping
 from kiara.camcal import intrinsics
 from kiara.markers import teach
-from kiara.config.settings import DATA_DIR, PARK, TRAVEL_SPEEDS, Pose
+from kiara.config.settings import ACCEL_PER_SPEED, DATA_DIR, MAX_SPEED, PARK, SPEED, Pose
 from kiara.manipulation import pick_place
 from kiara.markers.grid import Grid, WorldView, draw as draw_grid, draw_targets, world_view
 from kiara.toolcalls.recorder import RECORDER
@@ -192,14 +192,14 @@ def drive_go(x: float, y: float, z: float = 0.05) -> dict:
 
 @router.get("/ui/speed")
 def speed() -> dict:
-    return {"speed": pick_place.travel_speed,
-            "choices": {k: {"speed": v[0], "accel": v[1]} for k, v in TRAVEL_SPEEDS.items()}}
+    return {"speed": pick_place.travel_speed, "accel": round(pick_place.travel_speed * ACCEL_PER_SPEED),
+            "min": SPEED, "max": MAX_SPEED}
 
 
 @router.post("/ui/speed")
-def set_speed(name: str) -> dict:
-    """Speed of the legs well above the table, for the Drive tab and the chat's pick and place alike."""
-    _run(pick_place.set_travel_speed, name)
+def set_speed(value: int) -> dict:
+    """Servo speed of the legs well above the table, for the Drive tab and the chat's pick and place alike."""
+    _run(pick_place.set_travel_speed, value)
     return speed()
 
 
