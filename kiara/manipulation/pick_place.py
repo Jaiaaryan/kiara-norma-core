@@ -29,6 +29,8 @@ STEP_Z_HIGH = 0.02
 TRAVEL_ZS = (0.08, 0.07, 0.06, 0.05, 0.04)  # heights tried, highest first, for crossing the table
 STEP_XY = 0.04  # metres per waypoint when crossing the table (at the fast speed)
 OFF_TARGET = 0.015  # metres: a move that stops ('stalled') further than this from its target is blocked, not just short
+SETTLE_TOL = 0.001  # metres: settle() stops when the arm reads this close to the target
+SETTLE_MAX = 0.012  # metres: the most settle() shifts a command to pull the arm onto the target
 CONTACT_Z = 0.006  # metres above the commanded height at which a stalled descent counts as touching something
 # Long joint-space moves are not safe: each servo runs at its own speed, so the shoulder and elbow drop before the
 # base finishes turning and the jaws swing into the table (hit hard on hardware 2026-12-04, PARK -> next spot).
@@ -127,6 +129,27 @@ def travel(arm: ArmClient, to: Pose, log: StepLog, name: str) -> dict:
         if r["motion"]["status"] == "stalled" and r["off_m"] > OFF_TARGET:
             raise ArmError("blocked", f"{name}: stopped {r['off_m'] * 1000:.0f} mm from the target", r)
     return _vertical(arm, to.x, to.y, cz, to.z, to.yaw, log, f"{name}_down") if abs(cz - to.z) > 0.002 else {}
+
+
+def settle(arm: ArmClient, to: Pose, log: StepLog, name: str, tol: float = SETTLE_TOL, tries: int = 4) -> float:
+    """Bring the arm's own reading onto `to` once it is close. Returns the distance left (metres).
+
+    The service accepts a move when every servo is within 15 steps of its goal, which leaves the tool point 2 to 4 mm
+    off; the servos do not act on a goal change that small. So the miss is added to the command and accumulated
+    until they do (2026-12-05: 3.6 mm off became 1.6 mm in three rounds). Never asks for more than SETTLE_MAX off.
+    """
+    def miss() -> tuple[float, float, float]:
+        at = arm.state()["pose"]["position"]
+        return to.x - at["x"], to.y - at["y"], to.z - at["z"]
+
+    add, left = [0.0, 0.0, 0.0], miss()
+    for i in range(tries):
+        if math.hypot(*left) <= tol or math.hypot(*left) > OFF_TARGET:
+            break
+        add = [max(-SETTLE_MAX, min(SETTLE_MAX, a + d)) for a, d in zip(add, left)]
+        _move(arm, Pose(to.x + add[0], to.y + add[1], max(0.0, to.z + add[2]), to.yaw), log, f"{name}_settle_{i + 1}")
+        left = miss()
+    return math.hypot(*left)
 
 
 def approach_z(arm: ArmClient, x: float, y: float, yaw: float = 0.0) -> float:

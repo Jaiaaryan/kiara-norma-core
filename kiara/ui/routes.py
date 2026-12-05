@@ -129,7 +129,7 @@ async def state() -> dict:
 
 def _click(u: float, v: float, w: int, h: int) -> tuple[float, float] | None:
     """A click at (u, v) on the displayed world image of size (w, h) as a full-frame pixel."""
-    if not _world["box"]:
+    if not _world["box"] or w <= 0 or h <= 0:
         return None
     x0, y0, x1, y1 = _world["box"]
     return x0 + u * (x1 - x0) / w, y0 + v * (y1 - y0) / h
@@ -175,6 +175,7 @@ def _drive(to: Pose) -> dict:
     try:
         log = pick_place.StepLog()
         pick_place.travel(_arm, to, log, "drive")
+        pick_place.settle(_arm, to, log, "drive")
         at = _arm.state()["pose"]["position"]
         return {"target": [to.x, to.y, to.z], "at": [round(at[k], 4) for k in "xyz"], "moves": len(log.steps),
                 "off_mm": round(1000 * ((at["x"] - to.x) ** 2 + (at["y"] - to.y) ** 2) ** 0.5, 1)}

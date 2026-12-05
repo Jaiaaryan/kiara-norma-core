@@ -64,3 +64,25 @@ def test_vertical_legs_are_fine_near_the_table_and_coarse_above():
     assert _heights(0.008, 0.06) == [0.018, 0.028, 0.038, 0.058, 0.06]
     assert _heights(0.047, 0.08) == [0.067, 0.08]
     assert _heights(0.05, 0.05) == []
+
+
+def test_settle_accumulates_until_the_arm_reads_on_target():
+    from kiara.config.settings import Pose
+    from kiara.manipulation.pick_place import settle
+
+    class SluggishArm:  # covers 60 % of the way to a new command, and ignores one nearer than 2 mm
+        def __init__(self):
+            self.at = [0.197, 0.049, 0.008]
+
+        def state(self):
+            return {"pose": {"position": dict(zip("xyz", self.at))}}
+
+        def move_to(self, p, execute=False, **_):
+            cmd = (p.x, p.y, p.z)
+            if max(abs(c - a) for c, a in zip(cmd, self.at)) > 0.002:
+                self.at = [a + 0.6 * (c - a) for c, a in zip(cmd, self.at)]
+            return {"motion": {"status": "reached"}}
+
+    arm = SluggishArm()
+    left = settle(arm, Pose(0.200, 0.050, 0.010), StepLog(), "t")
+    assert left < 0.0015  # started 3.7 mm off

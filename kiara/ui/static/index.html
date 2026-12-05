@@ -305,6 +305,7 @@ feed('world', 250); feed('wrist', 250);
 $('world').addEventListener('click', async (e) => {
   if (tab() === 'calib') return;
   const img = e.currentTarget, r = img.getBoundingClientRect(), box = img.parentElement.getBoundingClientRect();
+  if (!img.naturalWidth) return;  // no picture yet
   // the picture is letterboxed inside the element when its shape is not 16:9 (cropped view)
   const k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
   const u = (e.clientX - r.left - (r.width - img.naturalWidth * k) / 2) / k;
