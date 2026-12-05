@@ -167,4 +167,16 @@ All 20 points touched by hand-guiding the closed jaw tip (torque off). Result in
 | Arm vs markers | the arm reads distances 6 % (one axis) to 10 % (other axis) long; the 80 mm marker sides read 78–96 mm |
 | Correction made | the arm readings of `m3c3` and `m3c4` were swapped (touched in the opposite order; 74 / 85 mm residuals before, 17 / 6 mm after). Noted on both samples in `table_grid.yaml` |
 
-The size error is in the arm's own pose readout (servo arcs mapped onto the URDF joint ranges, hand-guided poses far from vertical), not in the camera or the markers. Not yet checked by driving the arm to a marker.
+The size error is in the arm's own pose readout, not in the camera or the markers. Not yet checked by driving the arm to a marker.
+
+**Cause found: the base servo's calibrated arc is short.** `bash scripts/check-arm-calibration.sh` compares each servo's frozen arc with the URDF joint range (the IK service maps one onto the other linearly):
+
+| Motor | Calibrated arc | URDF range | Angle reads |
+|---|---|---|---|
+| 1 (base yaw) | 155.6° | 177.7° | +14.2 % |
+| 5 | 328.4° | 336.4° | +2.5 % |
+| 7 | 329.2° | 340.1° | +3.3 % |
+| 8 (gripper) | 136.9° | 126.2° | −7.8 % |
+| 2, 3, 4, 6 | within 3° | | within 1.5 % |
+
+A fit of the 20 touches with a free base-yaw scale finds 1.140 on its own, the same 14 % (residual 6.3 mm rms against 21.7 mm rigid). So the base was not swept to both stops during Auto Calibrate, the arm reads its base rotation 14 % too large, and commanded moves are off sideways by the same amount. Fix: Auto Calibrate again in Station, turning the base (and joints 5, 7) fully to both stops, check with the script, then touch the points again. Touches now also store the raw motor steps.

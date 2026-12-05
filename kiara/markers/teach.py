@@ -48,7 +48,7 @@ def _need_grid() -> Grid:
     return grid
 
 
-def _tip() -> tuple[float, float, float, str | None]:
+def _tip() -> tuple[float, float, float, str | None, list[int]]:
     state = ArmClient().state()
     if not state.get("pose"):  # the IK service gives no pose for an arm whose servo arcs are not frozen in Station
         raise ArmError("not_calibrated", "the arm reports no pose: calibrate it in the Station UI "
@@ -56,7 +56,7 @@ def _tip() -> tuple[float, float, float, str | None]:
     p = state["pose"]["position"]
     warn = (f"tool tip reads z {p['z'] * 1000:.0f} mm; is it touching the table?"
             if abs(p["z"]) > TABLE_Z_M else None)
-    return p["x"], p["y"], p["z"], warn
+    return p["x"], p["y"], p["z"], warn, [j["steps"] for j in state["joints"]]
 
 
 def _overlay(grid: Grid, img, dets) -> None:
@@ -108,9 +108,11 @@ def touch(target: str | None = None, grid_xy: tuple[float, float] | None = None)
         t = _target(grid, target)
     else:
         t = {"id": None, "label": f"grid {grid_xy[0]:.3f} {grid_xy[1]:.3f}", "grid": [float(c) for c in grid_xy]}
-    x, y, z, warn = _tip()
+    x, y, z, warn, steps = _tip()
     grid.samples = [s for s in grid.samples if s["label"] != t["label"]]  # touching a point again replaces it
+    # motor_steps are the raw servo positions: they stay true if the arm is calibrated again in Station
     grid.samples.append({"target": t["id"], "label": t["label"], "grid": t["grid"], "arm": [x, y], "z": z,
+                         "motor_steps": steps,
                          "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
     grid.skipped = [i for i in grid.skipped if i != t["id"]]
     _refit(grid)
@@ -178,7 +180,7 @@ def add_point(name: str) -> dict:
         raise TeachError("no grid -> arm fit yet: touch at least 3 markers and fit first")
     if not name.strip():
         raise TeachError("the point needs a name")
-    x, y, _, warn = _tip()
+    x, y, _, warn, _ = _tip()
     gx, gy = grid.to_grid(x, y)
     grid.points[name.strip()] = {"grid": [gx, gy], "arm": [x, y]}
     grid.save()
