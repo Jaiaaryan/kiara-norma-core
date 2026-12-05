@@ -84,6 +84,8 @@
   #tname { color: var(--ink); font-size: 13px; }
   .msg { font-family: var(--mono); font-size: 12px; margin-top: 8px; white-space: pre-wrap; min-height: 1.4em; }
   .msg.err { color: var(--err); }
+  .page .msg { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 8px 0; margin-bottom: -4px; }
+  .readout.err { color: var(--err); }
   progress { width: 140px; accent-color: var(--accent); }
 </style>
 </head>
@@ -243,6 +245,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => setTab(b.
 window.addEventListener('hashchange', () => setTab(location.hash.slice(1)));
 setTab(location.hash.slice(1));
 
+let armOk = false;   // the arm reports a pose, so a touch can be recorded
 let sel = null;      // touch target shown with the red cross-hair
 let picked = false;  // true when the user chose it by hand; otherwise it follows the next open target
 
@@ -317,7 +320,7 @@ async function pollTeach() {
     const nskip = t.targets.filter(x => x.state === 'skipped').length;
     $('tname').textContent = cur ? `Now: ${cur.label}` + (cur.state !== 'todo' ? ` (${cur.state}; record to redo)` : '') : 'All points are touched or skipped';
     $('tcount').textContent = `${n} touched, ${nskip} skipped, ${t.targets.length - n - nskip} to do`;
-    $('there').disabled = $('skip').disabled = !cur;
+    $('there').disabled = !cur || !armOk; $('skip').disabled = !cur;
     let lastMarker = null;
     for (const x of t.targets) {
       const m = x.id.split('c')[0];
@@ -451,6 +454,7 @@ async function pollState() {
       <tr><td>torque</td><td>${s.torque_enabled ? 'on' : 'off'}</td></tr>`;
     $('steps').innerHTML = s.joints.map(j => `<div><small>M${j.motor}</small>${j.steps}</div>`).join('');
     $('armline').textContent = 'arm: connected';
+    armOk = true; $('tipline').classList.remove('err'); $('psave').disabled = false;
     $('tipline').textContent = `tool tip: x ${f3(p.x)}  y ${f3(p.y)}  z ${f3(p.z)} m (z near 0 = on the table)`;
     $('calib').textContent = s.calibrated
       ? `table mapping: ${s.calibration.n_points} touches, worst-case ±${(s.calibration.leave_one_out_mm_mean ?? s.calibration.residual_mm_mean).toFixed(0)} mm`
@@ -460,7 +464,8 @@ async function pollState() {
     $('state').innerHTML = '<tr><td>status</td><td></td></tr>';
     $('state').querySelector('td:last-child').textContent = why;
     $('armline').textContent = /stale_frame/.test(why) ? 'arm: no data (powered off or unplugged?)' : `arm: ${why}`;
-    $('tipline').textContent = 'tool tip: no arm data';
+    armOk = false; $('there').disabled = $('psave').disabled = true; $('tipline').classList.add('err');
+    $('tipline').textContent = `Cannot record yet. Arm: ${why}`;
   }
   setTimeout(pollState, 1000);
 }

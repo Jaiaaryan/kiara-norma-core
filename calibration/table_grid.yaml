@@ -27,3 +27,4 @@ samples: []
 registration: {}
 points: {}
 roi: null
+skipped: []
