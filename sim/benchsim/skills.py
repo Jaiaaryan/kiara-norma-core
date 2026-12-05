@@ -147,9 +147,9 @@ class Skills:
         frame="fixture": x,y in mm on the fixture plate; frame="world": metres.
         auto_yield: if the other (idle) arm blocks every approach, retract + home it and retry once.
         height_mm: expected feature height above the board top (header pin ~8.5, test loop ~5, pad 0).
-                   Only matters for tilted approaches (the probe axis is aimed through that point).
-        lean: try the most tilted approach first (wrist leans back toward its own base) - used for two-probe
-              measurements so the two wrists stay apart.
+                   The probe axis is aimed through that point.
+        lean: prefer more tilt for jaw-held probes so the two wrists stay apart. Horn-mounted probes try
+              smaller tilts first and can still lean away from the other point when needed.
         """
         try:
             return await self._probe(arm, x, y, frame, label, height_mm, lean, away_from)
@@ -180,12 +180,18 @@ class Skills:
         base_xy = np.array(next(a["base"] for a in self.sim.cfg["arms"] if a["name"] == arm)[:2])
         h = m["keepout_height"] + m["approach_clearance"]
         errors = []
+        holder = self.sim.cfg["gripper"].get("style") == "holder"
         axes = tilted_axes(base_xy, xy, m["max_tilt_deg"], away_xy=away_xy)
-        if lean:   # most tilted first (wrists apart), vertical last
+        # Try near-vertical approaches first with the long horn-mounted probes.
+        if lean and not holder:
             axes = sorted(axes, key=lambda a: -a[2])   # stable: base-side lean before lean-away at each tilt
-        # turn the wrist's camera/key side toward our own base and up = away from the other arm's work zone
-        out = np.r_[(base_xy - xy) / (np.linalg.norm(base_xy - xy) + 1e-9), 0.8]
-        side_pref = out / np.linalg.norm(out)
+        side_pref = None
+        if not holder:
+            # Turn a jaw-held carrier's camera/key side away from the other arm's work zone.
+            out = np.r_[(base_xy - xy) / (np.linalg.norm(base_xy - xy) + 1e-9), 0.8]
+            side_pref = out / np.linalg.norm(out)
+        # With the long probe, limit travel to the expected feature height plus overtravel.
+        plunge = m["overtravel"] + (0.0 if holder else c[2] - top)
         comp = self.sim.cfg["gripper"]["compliance"]
         f_probe = comp["preload_n"] + comp["rate_n_per_mm"] * (comp["switch_at"] + comp["press"]) * 1000
         for ax in axes:
@@ -204,19 +210,28 @@ class Skills:
                 c_aim = c.copy()
                 axial = abs(float(ax @ dfl))
                 approach = c_aim - ax * (h / cos_t)
-                end = c_aim + ax * ((c[2] - top + m["overtravel"]) / cos_t)  # may travel down to the board surface
+                end = c_aim + ax * (plunge / cos_t)
                 r2 = ak.solve(approach, ax, [r.q], others, allow="none", n_random=0, side_pref=side_pref)
                 if r2.ok:
                     r = r2
                 else:
                     c_aim, axial = c, 0.0
                     approach = c - ax * (h / cos_t)
-                    end = c + ax * ((c[2] - top + m["overtravel"]) / cos_t)
+                    end = c + ax * (plunge / cos_t)
                 line, msg = cartesian_line(ak, r.q, end, ax, others, allow="probe")
+                if line is None and holder:
+                    # Near the bases, the elbow posture picked at clearance height can fold into a
+                    # link along the descent. Try the same line from a collision-free low pose.
+                    low = ak.solve(end, ax, [r.q, q0], others, allow="probe", n_random=6)
+                    if low.ok:
+                        back, _ = cartesian_line(ak, low.q, approach, ax, others, allow="probe")
+                        if back is not None and not ak.in_collision(back[-1], others):
+                            line = back[::-1]
+                            axial = abs(float(ax @ ak.deflection(line[0], -ax * f_probe, m["servo_kp"])))
                 if line is None:
                     errors.append(f"tilt {tilt:.0f}deg: descent {msg}")
                     continue
-            return {"q_approach": r.q, "line": line, "approach": approach, "end": end, "axis": ax, "c_aim": c_aim,
+            return {"q_approach": line[0], "line": line, "approach": approach, "end": end, "axis": ax, "c_aim": c_aim,
                     "info": {"tilt_deg": round(tilt, 1), "deflection_comp_mm": round(float(np.linalg.norm(c_aim - c)) * 1000, 2),
                              "axial_comp_mm": round(axial * 1000, 2)}}
         raise SkillError("no feasible probe approach: " + "; ".join(errors[-3:]))

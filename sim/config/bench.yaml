@@ -6,7 +6,7 @@
 bench:              # bench profile shown in the app's bench switcher (GET /api/benches, POST /api/bench {id})
   id: lab
   name: "Maker-space lab bench"
-  description: "The end goal: ELABO bench, scope + bench DMM, two ElRobots with printed probe grippers."
+  description: "ELABO bench with the hackathon ElRobot pair and probe holders, scope + bench DMM."
 
 sim:
   presentation_speed: 3  # simulated seconds per wall-clock second during the live slide
@@ -27,62 +27,15 @@ superstructure:     # aluminium profile frame with power panel + shelf (visual +
   shelf: {z: 0.60, depth: 0.32}
   height: 1.25
 
-fixture:            # 3D-printed PCB fixture plate with 4 ArUco markers (DICT_4X4_50)
-  pos: [0.0, -0.09]
-  yaw_deg: 0
-  size: [0.20, 0.16, 0.006]
-  standoff: 0.004   # PCB bottom sits this far above the plate top
-  marker_size: 0.028
-  marker_inset: 0.004
-  marker_ids: [0, 1, 2, 3]   # order: bottom-left, bottom-right, top-right, top-left
+# Share the mounted arms, probe tools, fixture, wrist camera and motion settings with the first-floor rig.
+robot_setup: hackathon.yaml
 
-board:              # which PCB is placed on the fixture in simulation (sim/boards/*.json)
-  id: automation_hat   # Pimoroni Automation HAT on a Raspberry Pi Zero W v1.1 in a printed holder (others: mcu_devboard, power_board, sensor_node)
-  offset: [0.0, 0.0]   # board center offset from fixture center (m)
-  yaw_deg: 0
-  nudge_step: 0.003    # ↑ / ↓ keys (or the Board buttons) slide the Pi Zero + HAT in fixture Y
-  nudge_limit: 0.012   # maximum displacement from the initial placement
+arm_hardware:       # physical connections belong to this bench
+  follower: {port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
+  leader: {port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
 
 dut:                # the program on the board (sim/dut/<firmware of the board json>)
   ssh: null         # {host, user, path, restart} for key-based Pi deployment; null prompts the operator
-
-arms:
-  - name: follower
-    base: [0.20, -0.07, 0.0]
-    yaw_deg: 90          # robot "forward" (+y in URDF) rotated to face -x
-    tool: probe_black    # reference probe (board GND) + wrist camera
-    home: [0.0, -1.22, -0.37, 0.67, 0.0, 1.70, 0.0]   # tip ~13cm in front of base, 12cm high, probe 45deg down
-    hardware: {port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
-  - name: leader
-    base: [-0.20, -0.07, 0.0]
-    yaw_deg: -90
-    tool: probe_red      # signal probe
-    home: [0.0, -1.22, -0.37, 0.67, 0.0, 1.70, 0.0]   # tip ~13cm in front of base, 12cm high, probe 45deg down
-    hardware: {port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
-
-# Printed probe gripper (sim/tools/make_probe_gripper.py -> public/models/elrobot/Probe_*.stl).
-# Gripper-base frame: +y along the jaws = probe axis. Keep in sync with the generator.
-gripper:
-  axis_x: 0.0015        # probe axis between the jaw faces
-  jaw_stroke: 0.007     # each stock jaw closes 7 mm onto the Ø16 carrier (V-grooves centre it)
-  carrier_d: 0.016
-  tip_y: 0.146          # needle tip along the probe axis (34 mm in front of the carrier nose)
-  compliance:           # sprung collet inside the carrier: protects board + probe, gives a contact switch
-    travel: 0.004       # m
-    preload_n: 0.4
-    rate_n_per_mm: 0.2
-    switch_at: 0.0006   # hall switch trips at 0.6 mm compression -> "contact"
-    press: 0.0005       # extra travel after the switch -> ~0.6 N probe force
-
-tools:
-  probe_red:            # signal (+): needle test probe, red 4 mm stackable banana lead
-    role: signal
-    carrier: Probe_Carrier
-    handle_color: "#c41e1e"
-  probe_black:          # reference (-): same probe, black lead; carrier with the wrist-camera bracket
-    role: reference
-    carrier: Probe_Carrier_Cam
-    handle_color: "#161616"
 
 # Both probes are wired to BOTH instruments, no relays (cheap + realistic):
 #   red/black leads -> BNC-to-dual-banana adapter on scope CH1 -> stackable patch leads -> DMM V/COM.
@@ -107,7 +60,7 @@ instruments:
   dmm:
     model: "Generic bench DMM"      # swap for the real model when known
     kind: multimeter
-    pos: [-0.36, 0.25]
+    pos: [-0.45, 0.25]
     yaw_deg: 14
     size: [0.226, 0.27, 0.088]
     tilt_deg: 8
@@ -118,28 +71,22 @@ instruments:
 cables:   # probe leads: one simulated cable jack -> route waypoints (on the table) -> `length` m of free slack -> gripper;
           # clips = route indices pinned by a cable clip (default: the last one). static = drawn once (both ends fixed)
   - {name: red_probe_lead, from: {adapter: red}, to: {arm: leader}, length: 0.38, radius: 0.0018, segments: 16, color: "#c41e1e",
-     route: [[0.109, 0.162, 0.026], [0.061, 0.149, 0.010], [-0.200, 0.142, 0.009], [-0.226, 0.105, 0.009]]}
+     route: [[0.109, 0.162, 0.026], [0.061, 0.149, 0.010], [-0.205, 0.180, 0.009], [-0.229, 0.131, 0.024]]}
   - {name: black_probe_lead, from: {adapter: black}, to: {arm: follower}, length: 0.42, radius: 0.0018, segments: 14, color: "#161616",
-     route: [[0.098, 0.168, 0.013], [0.199, 0.153, 0.010], [0.247, 0.120, 0.009]]}
+     route: [[0.098, 0.168, 0.013], [0.276, 0.154, 0.024], [0.234, 0.132, 0.024]]}
   - {name: dmm_patch_red, from: {adapter: red}, to: {instrument: dmm, jack: V}, length: 0.62, radius: 0.0016, color: "#c41e1e", static: true,
-     route: [[0.079, 0.130, 0.015], [-0.200, 0.130, 0.012], [-0.228, 0.112, 0.035]]}
+     route: [[0.079, 0.171, 0.015], [-0.318, 0.171, 0.012], [-0.318, 0.112, 0.035]]}
   - {name: dmm_patch_black, from: {adapter: black}, to: {instrument: dmm, jack: COM}, length: 0.62, radius: 0.0016, color: "#161616", static: true,
-     route: [[0.063, 0.121, 0.011], [-0.202, 0.121, 0.011], [-0.231, 0.108, 0.023]]}
+     route: [[0.063, 0.161, 0.011], [-0.321, 0.161, 0.011], [-0.321, 0.108, 0.023]]}
 
 cameras:   # sim: rendered by three.js | real: USB webcams (device picked per role in Settings)
   overview:   # 45deg camera in front of the cell, sees the ArUco fixture -> PCB localisation
     label: "Overview 45deg (front)"
-    pos: [0.0, -0.46, 0.38]
-    look_at: [0.0, -0.09, 0.0]
+    pos: [0.0, -0.48, 0.50]
+    look_at: [0.0, -0.05, 0.02]
     up: [0, 0, 1]
     fovy_deg: 40
     resolution: [1920, 1080]
-  gripper:    # wrist camera clipped on the gripper (ElRobot camera mount) -> close-ups for fine pin localisation
-    label: "Gripper cam"
-    # on the bracket of the follower's probe carrier, 48 mm above the probe axis, looking past the tip
-    mount: {arm: follower, body: Gripper_Base_v1_1, pos: [0.0015, 0.100, 0.048], look_at: [0.0015, 0.166, 0.0], up: [0, 0, 1]}
-    fovy_deg: 58
-    resolution: [1280, 720]
   scope:      # webcam hanging from the shelf front, looking at the oscilloscope screen (~43deg off-axis)
     label: "Scope cam"
     pos: [-0.01, 0.02, 0.40]
@@ -149,28 +96,13 @@ cameras:   # sim: rendered by three.js | real: USB webcams (device picked per ro
     resolution: [1280, 720]
   dmm:        # optional - use if a 4th webcam is available, otherwise read the DMM via SCPI
     label: "Multimeter cam (optional)"
-    pos: [-0.33, -0.02, 0.36]
-    look_at: [-0.359, 0.122, 0.093]        # LCD centre (instrument tilted back 8deg)
+    pos: [-0.42, -0.02, 0.36]
+    look_at: [-0.449, 0.122, 0.093]        # LCD centre (instrument tilted back 8deg)
     up: [0, 0, 1]
     fovy_deg: 16
     resolution: [1280, 720]
 
 obstacles:   # other things on the bench (collision boxes + photoreal visuals in the web app)
   - {name: soldering_station, kind: soldering_station, pos: [-0.64, -0.02], yaw_deg: 20, size: [0.13, 0.16, 0.10]}
-  - {name: iron_stand, kind: iron_stand, pos: [-0.62, 0.17], yaw_deg: 10, size: [0.09, 0.12, 0.16]}
+  - {name: iron_stand, kind: iron_stand, pos: [-0.68, 0.17], yaw_deg: 10, size: [0.09, 0.12, 0.16]}
   - {name: silicone_mat, kind: silicone_mat, pos: [0.56, -0.20], yaw_deg: -4, size: [0.32, 0.23, 0.006]}
-
-motion:
-  vmax: [1.4, 1.4, 1.6, 1.8, 2.2, 2.2, 2.6]
-  amax: [4.0, 4.0, 5.0, 6.0, 8.0, 8.0, 10.0]
-  jmax: [40, 40, 50, 60, 80, 80, 100]
-  approach_clearance: 0.012   # above the keep-out box before the guarded descent
-  keepout_height: 0.022       # assumed max component height above board top (real PCBs are unknown)
-  descent_speed: 0.02         # m/s guarded descent
-  descent_fast_speed: 0.08    # m/s through free air down to the slow zone (guard stays armed)
-  descent_slow_zone: 0.006    # m: creep at descent_speed for the last bit before the expected contact
-  retract_speed: 0.08         # m/s back out along the probe axis
-  servo_kp: 40                # joint stiffness of the servo position loop (Nm/rad): sim actuators + deflection compensation
-  overtravel: 0.003           # how far below board top the guarded move may go
-  max_tilt_deg: 28            # max probe tilt from vertical (a needle slips on flat copper beyond ~30 deg)
-  safety_margin: 0.004        # collision margin for planning (m)

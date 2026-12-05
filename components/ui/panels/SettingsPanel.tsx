@@ -267,7 +267,7 @@ function Hardware() {
         <Row key={a.name} k={`${a.name} (${a.tool})`} v={`base ${a.base.map((v) => (v * 1000).toFixed(0)).join(",")} mm · yaw ${a.yaw_deg}°`} />
       ))}
       <p className="text-[10px] text-grey mb-0">
-        Serial ports + servo ids: <span className="text-yellow">arms.*.hardware</span> in bench.yaml · zero offsets: <span className="text-yellow">sim/config/calibration.yaml</span>
+        Serial ports + servo ids: <span className="text-yellow">sim/config/{scene?.bench?.id === "hackathon" ? "hackathon.yaml → arms[].hardware" : "bench.yaml → arm_hardware"}</span> · zero offsets: <span className="text-yellow">sim/config/calibration.yaml</span>
       </p>
       {dut && <p className="text-[10px] text-grey mb-0">Pi SSH host, path and restart command live under <code>dut.ssh</code> in the active bench profile.</p>}
     </Section>

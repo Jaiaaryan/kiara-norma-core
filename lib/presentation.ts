@@ -60,15 +60,15 @@ export const STEPS: PresentationStep[] = [
     id: "goal",
     sentence: "Let agents *verify what they build*.",
     anchor: "makerspace",
-    path: [{ frame: "bench", pos: [0.33, -0.92, 0.67], target: [0, -0.02, 0.10], fov: 43 }],
+    path: [{ frame: "bench", pos: [0.31, -0.79, 0.59], target: [0, -0.015, 0.09], fov: 43 }],
     flightS: 5,
   },
   {
     id: "loop",
     sentence: "Probe. *Repair.* Verify.",
     anchor: "makerspace",
-    path: [{ frame: "bench", pos: [0.30, -0.77, 0.57], target: [-0.03, -0.02, 0.09], fov: 39 }],
-    flightS: 4,
+    path: [{ frame: "bench", pos: [0.16, -0.61, 0.44], target: [0, -0.012, 0.11], fov: 41 }],
+    flightS: 2,
   },
 ];
 const LOOP_STEP = STEPS.length - 1;
@@ -149,9 +149,20 @@ async function goToStep(i: number) {
     usePresentation.setState({ fade: false });
   }
   if (i === LOOP_STEP) {
-    const moved = useBench.getState().scene?.board.nudged;
-    simulation = startLoop({ demo: !moved, resetDemo: true });
-    await simulation;
+    resetLoop();
+    const run = (async () => {
+      // Let the camera settle on both probe tips before starting the placement sequence.
+      if (!cut) await sleep(def.flightS * 1000);
+      if (my !== token) return;
+      const moved = useBench.getState().scene?.board.nudged;
+      await startLoop({ demo: !moved, resetDemo: true });
+    })();
+    simulation = run;
+    try {
+      await run;
+    } finally {
+      if (simulation === run) simulation = undefined;
+    }
   }
 }
 
@@ -161,7 +172,7 @@ export function nextStep() {
   if (nav === 0) void goToStep(0);
   else if (step < LOOP_STEP) void goToStep(step + 1);
   else if (useLoop.getState().phase === "done") void handoffToRig();
-  else if (!useLoop.getState().running) void goToStep(step);
+  else if (!simulation && !useLoop.getState().running) void goToStep(step);
 }
 
 export function prevStep() {

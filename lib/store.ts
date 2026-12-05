@@ -131,7 +131,7 @@ export const useSettings = create<SettingsStore>()(
       cameras: { overview: { ...cam(40), width: 1920, height: 1080 }, gripper: cam(58), scope: cam(20), dmm: cam(16) },
       quality: "medium",
       showCollision: false,
-      showKeepout: true,
+      showKeepout: false,
       showTcp: true,
       camPreviews: true,
       useInstrumentApi: true,
@@ -143,6 +143,11 @@ export const useSettings = create<SettingsStore>()(
       set: (p) => set(p),
       setCamera: (role, p) => set((s) => ({ cameras: { ...s.cameras, [role]: { ...s.cameras[role], ...p } } })),
     }),
-    { name: "bench-settings-v1" },
+    {
+      name: "bench-settings-v1",
+      version: 1,
+      // v1: keep-out box hidden by default (was on)
+      migrate: (old, v) => (v < 1 ? { ...(old as object), showKeepout: false } : old) as SettingsStore,
+    },
   ),
 );

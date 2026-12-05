@@ -38,11 +38,11 @@ export interface CableMeta {
   end_site_id: number;
 }
 
-/** Probe tool on an arm (bench.yaml tools): red = signal, black = reference (GND). */
+/** Probe tool on an arm: red = signal, black = reference (GND). */
 export interface ToolCfg {
   role: "signal" | "reference";
-  carrier: string | null; // printed carrier mesh; null = stock gripper holding a plain probe
-  camera?: boolean; // wrist camera on this arm (stock gripper; the printed "Cam" carrier implies it)
+  carrier: string | null; // printed carrier mesh, if the tool uses one
+  camera?: boolean; // wrist camera on this arm (the printed "Cam" carrier implies it)
   handle_color: string;
 }
 
@@ -64,14 +64,14 @@ export interface ArmMeta {
   home: number[];
   base: Vec3;
   yaw_deg: number;
-  color?: string | null; // link colour (hackathon rig: black ElRobots); default = white print
+  color?: string | null; // link colour; default = white print
 }
 
 export interface InstrumentMeta {
   model: string;
   kind: "oscilloscope" | "multimeter" | "handheld_dmm"; // handheld_dmm: e.g. Extech EX330 on its kickstand (hackathon bench)
   has_api?: boolean; // false: no remote interface, readings come from the camera (+ sim truth in sim mode)
-  pos: Vec2;
+  pos: Vec2 | Vec3; // optional z: standing on the baseboard
   yaw_deg: number;
   size: Vec3; // w, d, h
   tilt_deg: number;
@@ -163,7 +163,7 @@ export interface FixtureMeta {
 }
 
 /** Bench profile (sim/config/<id>.yaml): "lab" = ELABO bench with scope + bench DMM (the end goal),
- *  "hackathon" = the rig we built: white table, stock grippers holding plain probes, Extech EX330, camera pole. */
+ *  "hackathon" = the rig we built: white table, horn-mounted probe holders, Extech EX330, camera pole. */
 export interface BenchInfo {
   id: "lab" | "hackathon" | string;
   name: string;
@@ -297,6 +297,7 @@ export interface HardwareStatus {
   driver?: "station" | "feetech";
   url?: string;
   fault?: string | null;
+  skipped?: string[]; // configured arms left twin-only at connect (bus missing / not calibrated)
   frame_age_ms?: number | null;
   speed?: number;
   accel?: number;

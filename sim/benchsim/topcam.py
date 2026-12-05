@@ -196,7 +196,7 @@ def _lm(fun, x: np.ndarray, iters: int = 80) -> np.ndarray:
     return x
 
 
-def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dict | None = None) -> dict:
+def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dict | None = None, keep_lens: bool = False) -> dict:
     """One frame of the desk -> lens + camera pose + measured marker layout.
 
     Joint fit (bundle adjustment on one plane): focal length, k1, k2, camera pose, checker square scale and the 2D
@@ -221,7 +221,7 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
     # the lens (f, k1, k2) is only observable with the whole checkerboard in view (an arm or the board on it lets
     # focal length and camera height trade off): otherwise keep the lens of the previous calibration
     full = len(obj_c) >= FULL_PATTERN[0] * FULL_PATTERN[1]
-    fix_lens = not full and prev is not None and prev.get("image_size") == [w, h]
+    fix_lens = (keep_lens or not full) and prev is not None and prev.get("image_size") == [w, h]
     if fix_lens:
         K, dist = np.array(prev["K"]), np.array(prev["dist"], float)
         _, rv0, tv0 = cv2.solvePnP(obj3, img_c.astype(np.float32), K, dist)
@@ -257,6 +257,9 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
         x = _lm(lambda x: (model(x) - obs).ravel(), x0)
     res = np.linalg.norm(model(x) - obs, axis=1)
     if not (0.3 * w < x[0] < 3 * w) or float(np.sqrt(np.mean(res ** 2))) > 0.8:   # e.g. the board lies on the checker
+        # a camera looking straight down can't tell focal length from height (f runs off to 0): keep the old lens
+        if not fix_lens and prev is not None and prev.get("image_size") == [w, h]:
+            return calibrate(img, fixture, square_mm, prev, keep_lens=True)
         raise ValueError(f"calibration rejected - clear the checkerboard (f={x[0]:.0f}px, rms={np.sqrt(np.mean(res ** 2)):.1f}px)")
     nc = len(obj_c)
     f, k1, k2, sc = x[0], x[1], x[2], x[9]

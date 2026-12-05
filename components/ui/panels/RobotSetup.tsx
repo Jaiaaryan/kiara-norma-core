@@ -87,6 +87,11 @@ export function RealRobot() {
       {hw?.connected && <Row k="stream" v={`state ${hw.frame_age_ms ?? "-"} ms old · servo speed ${hw.speed} / accel ${hw.accel}`} />}
       {hw?.error && <div className="text-red text-[11px] mt-1">{hw.error}</div>}
       {hw?.fault && <div className="text-red text-[11px] mt-1">fault: {hw.fault}</div>}
+      {hw?.skipped?.map((w) => (
+        <div key={w} className="text-yellow text-[11px] mt-1">
+          {w}
+        </div>
+      ))}
       {probe?.error && !hw?.connected && <div className="text-grey text-[11px] mt-1">{probe.error}</div>}
       <div className="mt-2">
         {buses.length === 0 && <p className="text-[11px] text-grey m-0">No servo buses seen{probe?.reachable ? " (arm powered and plugged in?)" : ""}.</p>}

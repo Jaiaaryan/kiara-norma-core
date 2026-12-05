@@ -96,6 +96,7 @@ function useMaterials() {
       parquet: std({ map: tx.parquet, normalMap: tx.parquetN, normalScale: new THREE.Vector2(0.35, 0.35), roughnessMap: tx.parquetR, color: new THREE.Color(1.48, 1.39, 1.28), roughness: 0.8, envMapIntensity: 0.6 }),
       brick: std({ map: yellowBrick(tx.brick), normalMap: tx.brickN, roughness: 0.9 }),
       concrete: std({ map: tx.concrete, normalMap: tx.concreteN, roughness: 0.95, color: "#cfccc6" }),
+      hallWall: std({ map: tx.concrete, normalMap: tx.concreteN, roughness: 0.95, color: "#ffffff", emissive: "#4a4844" }), // window wall in the hall faces away from the lights
       ceiling: std({ map: tx.concrete, roughness: 1, color: "#8d8b87" }),
       white: std({ color: "#eceae4", roughness: 0.92, normalMap: tx.concreteN, normalScale: new THREE.Vector2(0.14, 0.14) }),
       glass: std({ color: "#afc0c4", transparent: true, opacity: 0.10, roughness: 0.08, metalness: 0.15, depthWrite: false, side: THREE.DoubleSide }),
@@ -113,6 +114,7 @@ const PARQ: [number, number] = [1.50, 1.50];
 const BRICK: [number, number] = [1.75, 1.5];
 const CONC: [number, number] = [2.4, 2.4];
 const DECK = eventDeck();
+const HALL_N = Y_EDGE + 3; // back wall of the glazed rooms under the mezzanine
 const STREET_X = [-24, -16, -8, 0, 8, 16, 24, 32];
 
 function Building() {
@@ -151,9 +153,17 @@ function Building() {
       <Surf face="N" p={[midX, STREET_FACADES_Y - 9, 7]} size={[100, 25]} mat={m.sky} />
       <Surf face="W" p={[X_E + 14, -4.5, 6]} size={[44, 21]} mat={m.sky} />
 
-      {/* ---------------- hall / Luftraum ---------------- */}
-      <Surf face="up" p={[(X_W + X_ER) / 2, (Y_S + Y_EDGE) / 2, ZG]} size={[X_ER - X_W, Y_EDGE - Y_S]} mat={m.parquet} tile={PARQ} />
-      <Surf face="S" p={[(X_W + X_ER) / 2, Y_EDGE - 0.04, (ZG + ZU - 0.38) / 2]} size={[X_ER - X_W, ZU - 0.38 - ZG]} mat={m.darkGlass} tile={[2.75, ZU - 0.38 - ZG]} />
+      {/* ---------------- hall / Luftraum + the glazed rooms under the mezzanine ---------------- */}
+      <Surf face="N" p={[(X_W + X_ER) / 2, Y_S + 0.152, (ZG + EVENT_STAGE_Z) / 2]} size={[X_ER - X_W, EVENT_STAGE_Z - ZG]} mat={m.hallWall} tile={CONC} receive />
+      <Surf face="up" p={[(X_W + X_ER) / 2, (Y_S + HALL_N) / 2, ZG]} size={[X_ER - X_W, HALL_N - Y_S]} mat={m.parquet} tile={PARQ} receive />
+      <Surf face="S" p={[(X_W + DEMO_DECK_X) / 2, Y_EDGE - 0.03, (ZG + ZG + 2.05) / 2]} size={[DEMO_DECK_X - X_W, 2.05]} mat={m.glass} />
+      <Surf face="W" p={[DEMO_DECK_X - 0.03, (DEMO_DECK_Y + Y_EDGE) / 2, (ZG + ZG + 2.05) / 2]} size={[Y_EDGE - DEMO_DECK_Y, 2.05]} mat={m.glass} />
+      <Surf face="S" p={[(DEMO_DECK_X + X_ER) / 2, DEMO_DECK_Y - 0.03, (ZG + ZG + 2.05) / 2]} size={[X_ER - DEMO_DECK_X, 2.05]} mat={m.glass} />
+      <Surf face="down" p={[(X_W + X_ER) / 2, (Y_EDGE + HALL_N) / 2, ZU - 0.38]} size={[X_ER - X_W, HALL_N - Y_EDGE]} mat={m.white} tile={CONC} />
+      <Surf face="down" p={[(DEMO_DECK_X + X_ER) / 2, (DEMO_DECK_Y + Y_EDGE) / 2, ZU - 0.38]} size={[X_ER - DEMO_DECK_X, Y_EDGE - DEMO_DECK_Y]} mat={m.white} tile={CONC} />
+      <Surf face="S" p={[(X_W + X_ER) / 2, HALL_N, (ZG + ZU - 0.38) / 2]} size={[X_ER - X_W, ZU - 0.38 - ZG]} mat={m.white} tile={CONC} />
+      <Surf face="W" p={[X_ER, (DEMO_DECK_Y + HALL_N) / 2, (ZG + ZU - 0.38) / 2]} size={[HALL_N - DEMO_DECK_Y, ZU - 0.38 - ZG]} mat={m.white} tile={CONC} />
+      <Surf face="W" p={[X_ER, (Y_S + DEMO_DECK_Y) / 2, (ZG + EVENT_STAGE_Z) / 2]} size={[DEMO_DECK_Y - Y_S, EVENT_STAGE_Z - ZG]} mat={m.concrete} tile={CONC} />
 
       {/* ---------------- event room ---------------- */}
       {DECK.map(({ x0, x1, y0, y1, z }) => (

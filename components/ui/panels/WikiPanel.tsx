@@ -41,7 +41,7 @@ export function WikiPanel() {
         <ol className="list-decimal pl-5 space-y-2">
           <li>In Simulation, select the <strong>Hackathon</strong> bench. Match its arm bases, board height and marker positions to the physical fixture in <code>sim/config/hackathon.yaml</code>.</li>
           <li>Print the <a href="/venue/fixture-markers-80mm.pdf" target="_blank" rel="noreferrer">80 mm marker sheets from the NormaCore bench</a> at actual size. Verify the printed scale and record marker centers in the fixture frame.</li>
-          <li>Set the servo ports and joint calibration. Dry-run with clearance before probing. The stock grippers hold the probes near the lower part of the handles.</li>
+          <li>Set the servo ports and joint calibration. Dry-run with clearance before probing. Snap each probe into the printed holder bolted to the motor-7 horn, needle down.</li>
           <li>In <Link href="/settings#cameras">Settings → Cameras</Link>, assign the overview and meter USB feeds. Assign the wrist feed if fitted or disable gripper refinement. Use the overview at 1920 × 1080 when supported and verify its FOV.</li>
           <li>Install Pimoroni’s Python library on the Pi. To deploy over SSH, configure the key-based connection, file path and service restart command in the active bench profile.</li>
           <li>Switch to <strong>Real robot</strong> after calibration. Start at low speed with the E-stop and physical power cutoff in reach.</li>

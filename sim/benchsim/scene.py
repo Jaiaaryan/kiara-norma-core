@@ -1,6 +1,6 @@
 """Build the MuJoCo scene (MJCF XML) for the test bench + metadata for the web frontend.
 
-One source of truth: config/bench.yaml + boards/*.json + robots/elrobot/elrobot_raw.xml.
+Scene inputs: config/*.yaml + boards/*.json + robots/elrobot/elrobot_raw.xml.
 Collision bitmasks:
   ENV   contype=1 conaffinity=0   (table, instruments, fixture, PCB, pads)
   ARM   contype=2 conaffinity=3   (arm links + probe tools; collide with ENV + other arms)
@@ -45,6 +45,14 @@ JAW_RGBA = "0.17 0.17 0.18 1"     # black PETG jaws
 
 def load_config(path: Path = CONFIG) -> dict:
     cfg = yaml.safe_load(path.read_text())
+    if source := cfg.get("robot_setup"):
+        rig = yaml.safe_load(path.with_name(source).read_text())
+        for key in ("fixture", "board", "gripper", "tools", "motion"):
+            cfg[key] = rig[key]
+        # A shared model must still connect to the active bench's own physical devices.
+        hardware = cfg.get("arm_hardware", {})
+        cfg["arms"] = [{**arm, "hardware": hardware.get(arm["name"], {})} for arm in rig["arms"]]
+        cfg["cameras"]["gripper"] = rig["cameras"]["gripper"]
     cfg.setdefault("bench", {"id": DEFAULT_BENCH, "name": "Lab bench", "description": ""})
     return cfg
 
@@ -54,7 +62,7 @@ def list_benches() -> list[dict]:
     out = []
     for p in sorted(CONFIG_DIR.glob("*.yaml")):
         d = yaml.safe_load(p.read_text()) or {}
-        if isinstance(d, dict) and isinstance(d.get("bench"), dict) and "arms" in d:
+        if isinstance(d, dict) and isinstance(d.get("bench"), dict) and ("arms" in d or "robot_setup" in d):
             out.append({**d["bench"], "file": p.name})
     out.sort(key=lambda b: b["id"] != DEFAULT_BENCH)
     return out
@@ -357,7 +365,8 @@ def _environment(wb: ET.Element, cfg: dict, meta: dict):
     meta["instruments"] = {}
     for name, ins_cfg in cfg["instruments"].items():
         w, d, h = ins_cfg["size"]
-        body = ET.SubElement(wb, "body", name=f"inst_{name}", pos=f([ins_cfg["pos"][0], ins_cfg["pos"][1], 0]),
+        z0 = ins_cfg["pos"][2] if len(ins_cfg["pos"]) > 2 else 0.0   # optional z: standing on the baseboard
+        body = ET.SubElement(wb, "body", name=f"inst_{name}", pos=f([ins_cfg["pos"][0], ins_cfg["pos"][1], z0]),
                              quat=f(yaw_quat(ins_cfg["yaw_deg"])))
         tilt = math.radians(ins_cfg.get("tilt_deg", 0))
         if tilt > 0.3:   # leaning back on a kickstand: box that encloses the tilted body
@@ -371,12 +380,12 @@ def _environment(wb: ET.Element, cfg: dict, meta: dict):
             lp = _tilted(d, ins_cfg.get("tilt_deg", 0), jx, -d / 2 - 0.004, jz)
             ET.SubElement(body, "site", name=f"inst_{name}_{jn}", pos=f(lp), size="0.003", group="4")
             wx, wy = rot2d(lp[0], lp[1], ins_cfg["yaw_deg"])
-            jacks[jn] = {"local": lp, "world": [ins_cfg["pos"][0] + wx, ins_cfg["pos"][1] + wy, lp[2]]}
+            jacks[jn] = {"local": lp, "world": [ins_cfg["pos"][0] + wx, ins_cfg["pos"][1] + wy, z0 + lp[2]]}
         sx, sz = ins_cfg["screen"]["center"]
         sl = _tilted(d, ins_cfg.get("tilt_deg", 0), sx, -d / 2, sz)
         swx, swy = rot2d(sl[0], sl[1], ins_cfg["yaw_deg"])
         meta["instruments"][name] = {**ins_cfg, "jacks_resolved": jacks,
-                                     "screen_world": [ins_cfg["pos"][0] + swx, ins_cfg["pos"][1] + swy, sl[2]]}
+                                     "screen_world": [ins_cfg["pos"][0] + swx, ins_cfg["pos"][1] + swy, z0 + sl[2]]}
 
     for ob in cfg.get("obstacles", []):
         w, d, h = ob["size"]

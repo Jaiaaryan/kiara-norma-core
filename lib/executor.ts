@@ -262,7 +262,7 @@ async function refinePoint(p: ProbePoint) {
 }
 
 // ------------------------------------------------------------------------------------------ two-probe measurement
-/** Which arm holds which probe (bench.yaml tools: role signal = red, reference = black). */
+/** Which arm holds which probe (signal = red, reference = black). */
 function armFor(role: "signal" | "reference"): string {
   const a = useBench.getState().scene?.arms.find((x) => x.tool_cfg?.role === role);
   return a?.name ?? (role === "signal" ? "leader" : "follower");
@@ -296,7 +296,7 @@ async function probeArm(arm: string, pointId: string, awayFrom: { x: number; y: 
     frame: "fixture",
     label: pointId,
     height_mm: p.height_mm,
-    lean: true, // lean back toward the own base -> the two wrists stay apart
+    lean: true, // offer wrist separation for two-probe placements
     away_from: [awayFrom.x, awayFrom.y],
     auto_yield: autoYield,
   });

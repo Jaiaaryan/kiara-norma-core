@@ -13,7 +13,7 @@ import type { InstrumentMeta, SceneMeta } from "@/lib/types";
 function InstrumentFrame({ m, children }: { m: InstrumentMeta; children: React.ReactNode }) {
   const d = m.size[1];
   return (
-    <group position={[m.pos[0], m.pos[1], 0]} rotation={[0, 0, deg(m.yaw_deg)]}>
+    <group position={[m.pos[0], m.pos[1], m.pos[2] ?? 0]} rotation={[0, 0, deg(m.yaw_deg)]}>
       <group position={[0, d / 2, 0]} rotation={[-deg(m.tilt_deg), 0, 0]}>
         <group position={[0, -d / 2, 0]}>{children}</group>
       </group>

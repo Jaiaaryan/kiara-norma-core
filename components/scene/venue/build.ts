@@ -199,17 +199,136 @@ function printerRack(b: Batch, p: V3, yaw: number) {
   });
 }
 
-/** Low workbench with blue drawer units and a wooden top (hall). */
+/** Hall workbench (oak top, blue door left, open shelf, blue drawers right). Origin on the floor, front on -y. */
 function hallBench(b: Batch, p: V3, yaw: number) {
+  const G = "#c4c7c9";
   b.at(p, yaw, () => {
-    b.box("matte", [0, 0, 0.83], [1.5, 1.5, 0.05], "#d6bd8c");
-    for (const sx of [-1, 1]) for (const sy of [-1, 1]) b.box("matte", [sx * 0.7, sy * 0.7, 0.4], [0.05, 0.05, 0.8], "#aeb1b4");
+    b.contact([0, 0, 0], 1.75, 1.05);
+    b.box("matte", [0, 0, 0.845], [1.5, 0.8, 0.035], "#dcc49a");
+    b.box("matte", [0, 0, 0.82], [1.5, 0.8, 0.012], "#c9ad7c");
     for (const sx of [-1, 1]) {
-      b.box("matte", [sx * 0.45, -0.45, 0.47], [0.5, 0.55, 0.62], "#c9cbcc");
-      for (let k = 0; k < 3; k++) b.box("matte", [sx * 0.45, -0.73, 0.27 + k * 0.2], [0.46, 0.012, 0.17], BLUE);
+      for (const sy of [-1, 1]) b.box("metal", [sx * 0.72, sy * 0.37, 0.41], [0.04, 0.04, 0.81], G);
+      b.box("matte", [sx * 0.72, 0, 0.47], [0.012, 0.7, 0.58], "#b5b8ba"); // perforated side panel
+      b.box("metal", [sx * 0.72, 0, 0.06], [0.04, 0.72, 0.04], G);
     }
-    b.box("matte", [0, 0, 0.12], [1.4, 1.4, 0.02], "#aeb1b4");
+    // left: cabinet with a blue door
+    b.box("matte", [-0.45, 0.02, 0.47], [0.5, 0.7, 0.62], G);
+    b.box("matte", [-0.45, -0.336, 0.47], [0.47, 0.012, 0.58], "#1f3f99");
+    b.box("metal", [-0.45, -0.346, 0.69], [0.2, 0.012, 0.02], ALU);
+    // middle: open shelf
+    for (const z of [0.17, 0.47]) b.box("matte", [0, 0.02, z], [0.4, 0.68, 0.02], "#e6e6e3");
+    b.box("matte", [0, 0.35, 0.47], [0.4, 0.01, 0.62], "#d8d9d7");
+    // right: three blue drawers
+    b.box("matte", [0.45, 0.02, 0.47], [0.5, 0.7, 0.62], G);
+    for (const [i, h] of [0.2, 0.18, 0.18].entries()) {
+      const z = 0.27 + i * 0.2;
+      b.box("matte", [0.45, -0.336, z], [0.47, 0.012, h], "#1f3f99");
+      b.box("metal", [0.45, -0.346, z + 0.05], [0.24, 0.012, 0.018], ALU);
+    }
   });
+}
+
+/** White PCB line machine (pick and place) with dark tinted doors. Origin on the floor, front on -y. */
+function pickPlace(b: Batch, p: V3, yaw: number) {
+  b.at(p, yaw, () => {
+    b.contact([0, 0, 0], 1.3, 1.15);
+    b.box("matte", [0, 0, 0.47], [1.1, 0.95, 0.82], WHITE);
+    b.box("matte", [0, -0.478, 0.45], [0.92, 0.01, 0.55], "#c8cacb");
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+      b.box("metal", [sx * 0.53, sy * 0.45, 1.18], [0.05, 0.05, 0.6], ALU);
+      b.rod("matte", [sx * 0.45, sy * 0.38, 0.0], [sx * 0.45, sy * 0.38, 0.06], 0.03, BLACK);
+    }
+    b.box("gloss", [0, -0.46, 1.18], [1.02, 0.012, 0.56], "#1c2125");
+    for (const sx of [-1, 1]) b.box("gloss", [sx * 0.535, 0, 1.18], [0.012, 0.86, 0.56], "#1c2125");
+    b.box("matte", [0, 0, 1.52], [1.12, 0.97, 0.08], WHITE);
+    b.box("matte", [0, 0.05, 1.565], [0.5, 0.5, 0.01], "#d6d6d2");
+    b.box("matte", [0, 0, 0.93], [1.0, 0.25, 0.04], "#2f7a4b"); // conveyor
+    b.box("matte", [0.3, 0, 1.1], [0.25, 0.25, 0.3], "#3b3f44"); // placement head
+  });
+}
+
+/** Tall enclosed white machine with a viewing window. Origin on the floor, front on -y. */
+function enclosedMachine(b: Batch, p: V3, yaw: number) {
+  b.at(p, yaw, () => {
+    b.contact([0, 0, 0], 1.25, 1.35);
+    b.box("matte", [0, 0, 0.9], [1.0, 1.1, 1.72], WHITE);
+    b.box("matte", [0, -0.556, 1.62], [1.0, 0.012, 0.1], "#1e3f8f");
+    b.box("gloss", [-0.12, -0.556, 1.12], [0.48, 0.012, 0.52], "#1c2328");
+    b.box("matte", [-0.12, -0.556, 0.48], [0.62, 0.012, 0.5], "#dcdcd8");
+    b.box("metal", [0.25, -0.566, 0.9], [0.02, 0.02, 0.4], ALU);
+    b.box("matte", [0.62, -0.25, 1.25], [0.08, 0.32, 0.4], "#d4d4d0"); // side control panel
+    b.box("gloss", [0.62, -0.42, 1.27], [0.07, 0.005, 0.28], "#14181b");
+  });
+}
+
+/** Press brake (white C-frames, blue band on the upper beam). Origin on the floor, front on -y. */
+function pressBrake(b: Batch, p: V3, yaw: number) {
+  b.at(p, yaw, () => {
+    b.contact([0, 0, 0], 1.8, 1.2);
+    for (const sx of [-1, 1]) {
+      b.box("matte", [sx * 0.68, 0.05, 1.0], [0.16, 0.85, 2.0], WHITE);
+      b.box("matte", [sx * 0.68, -0.38, 1.05], [0.17, 0.02, 0.5], "#cfd2d4");
+    }
+    b.box("matte", [0, 0.05, 1.72], [1.2, 0.7, 0.55], WHITE);
+    b.box("matte", [0, -0.31, 1.86], [1.52, 0.02, 0.16], "#1e3f8f");
+    b.box("matte", [0, -0.1, 1.18], [1.2, 0.18, 0.5], "#8e9194"); // ram
+    b.box("matte", [0, -0.1, 0.9], [1.1, 0.05, 0.06], "#2b2d30"); // punch
+    b.box("matte", [0, -0.1, 0.42], [1.2, 0.3, 0.84], "#b7babc"); // bed
+    b.box("matte", [0, -0.1, 0.86], [1.1, 0.08, 0.04], "#2b2d30"); // die
+    b.box("matte", [0.85, -0.5, 1.3], [0.1, 0.35, 0.3], "#d4d4d0"); // pendant control
+    b.box("gloss", [0.85, -0.68, 1.32], [0.09, 0.005, 0.22], "#14181b");
+    b.box("matte", [-0.25, -0.62, 0.06], [0.3, 0.25, 0.12], "#e8c21e"); // foot pedal
+  });
+}
+
+/** Chain hoist: chain loops from z1 down to the hook block at zHook (plus the slack loop to the floor). */
+function chainHoist(b: Batch, x: number, y: number, z1: number, zHook: number, zSlack: number) {
+  const C = "#b9bdc0";
+  b.rod("metal", [x, y, z1], [x, y, zHook + 0.25], 0.009, C);
+  b.rod("metal", [x + 0.06, y + 0.02, z1], [x + 0.06, y + 0.02, zSlack], 0.008, C);
+  b.rod("metal", [x + 0.13, y + 0.02, z1], [x + 0.13, y + 0.02, zSlack], 0.008, C);
+  b.rod("metal", [x + 0.06, y + 0.02, zSlack], [x + 0.13, y + 0.02, zSlack], 0.008, C);
+  b.box("matte", [x, y, zHook + 0.12], [0.16, 0.1, 0.24], "#2b5fb8");
+  b.rod("matte", [x - 0.05, y, zHook + 0.12], [x + 0.05, y, zHook + 0.12], 0.07, "#3a6cc0");
+  b.rod("metal", [x, y, zHook - 0.07], [x, y, zHook], 0.03, "#2b5fb8");
+}
+
+/** Industrial pendant with a prismatic glass bell (hall). */
+function bellPendant(b: Batch, x: number, y: number, zShade: number) {
+  b.rod("matte", [x, y, zShade + 0.3], [x, y, ZC], 0.006, BLACK);
+  b.rod("matte", [x, y, zShade + 0.13], [x, y, zShade + 0.3], 0.06, "#1e1f22");
+  b.rod("matte", [x, y, zShade + 0.1], [x, y, zShade + 0.14], 0.1, "#2a2b2e");
+  b.rod("gloss", [x, y, zShade - 0.14], [x, y, zShade + 0.1], 0.26, "#e4ecee", "cone");
+  b.box("glow", [x, y, zShade - 0.1], [0.16, 0.16, 0.04], "#fff3d6");
+}
+
+/** Column radiator on a wall facing +y. */
+function columnRadiator(b: Batch, x: number, y: number, z: number, w: number) {
+  for (let k = -w / 2; k <= w / 2 + 1e-6; k += 0.05) b.rod("metal", [x + k, y, z], [x + k, y, z + 0.55], 0.017, "#c9cbcd");
+  for (const dz of [0.04, 0.51]) b.rod("metal", [x - w / 2, y, z + dz], [x + w / 2, y, z + dz], 0.02, "#c9cbcd");
+}
+
+/** Glass partition of the rooms under the mezzanine: mullions, base, grey fascia with lights. a -> b along x or y. */
+function hallPartition(b: Batch, a: [number, number], c: [number, number]) {
+  const zTop = ZU - 0.38;
+  const zGlass = ZG + 2.05;
+  const L = Math.hypot(c[0] - a[0], c[1] - a[1]);
+  const alongX = Math.abs(c[0] - a[0]) > Math.abs(c[1] - a[1]);
+  const n = Math.max(1, Math.round(L / 1.2));
+  const mid: V3 = [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2, 0];
+  const size = (l: number, t: number, h: number): V3 => (alongX ? [l, t, h] : [t, l, h]);
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    b.box("metal", [a[0] + (c[0] - a[0]) * t, a[1] + (c[1] - a[1]) * t, (ZG + zGlass) / 2], size(0.045, 0.07, zGlass - ZG), "#c3c5c7");
+  }
+  b.box("matte", [mid[0], mid[1], ZG + 0.04], size(L, 0.08, 0.08), "#9a9c9e");
+  b.box("metal", [mid[0], mid[1], zGlass], size(L, 0.09, 0.06), "#c3c5c7");
+  b.box("matte", [mid[0], mid[1], (zGlass + zTop) / 2], size(L, 0.06, zTop - zGlass), "#c7c9cb");
+  for (let i = 0; i < n; i += 2) {
+    const t = (i + 0.5) / n;
+    const off = alongX ? [0, -0.032] : [-0.032, 0];
+    b.box("glow", [a[0] + (c[0] - a[0]) * t + off[0], a[1] + (c[1] - a[1]) * t + off[1], (zGlass + zTop) / 2], size(0.4, 0.01, 0.045), "#ffffff");
+  }
 }
 
 /** Display on a white mobile cart. Origin on the floor, screen faces -y. */
@@ -220,13 +339,6 @@ function displayCart(b: Batch, p: V3, yaw: number) {
     b.box("matte", [0, 0.12, 1.05], [0.3, 0.1, 0.5], "#eeeeea");
     b.box("gloss", [0, 0.05, 1.62], [1.7, 0.06, 0.98], "#0c0c0d");
   });
-}
-
-function pendant(b: Batch, x: number, y: number, zShade: number) {
-  b.rod("matte", [x, y, zShade + 0.2], [x, y, ZC], 0.006, BLACK);
-  b.rod("matte", [x, y, zShade + 0.12], [x, y, zShade + 0.3], 0.07, "#2c2d30");
-  b.cone("gloss", [x, y, zShade], 0.2, 0.24, "#c5d0d4");
-  b.box("glow", [x, y, zShade - 0.07], [0.12, 0.12, 0.05], "#fff3d6");
 }
 
 // ---------------------------------------------------------------------------------------------- shell parts
@@ -350,7 +462,7 @@ function demoCell(b: Batch) {
 function street(b: Batch) {
   const span = X_E - X_W + 36;
   const x = (X_E + X_W) / 2;
-  b.box("matte", [x, Y_S - 6, STREET_Z - 0.092], [span, 15, 0.12], "#636568");
+  b.box("matte", [x, Y_S - 6.85, STREET_Z - 0.092], [span, 13.3, 0.12], "#636568"); // stops at the facade (was poking into the hall)
   for (const [y, depth] of [[Y_S - 0.99, 2.0], [STREET_FACADES_Y + 0.98, 1.98]]) {
     b.box("matte", [x, y, STREET_Z - 0.033], [span, depth, 0.066], "#b7b6ab");
     for (let px = x - span / 2; px < x + span / 2; px += 0.55)
@@ -484,34 +596,69 @@ export function buildVenue(): Batch {
   facadeY(b, Y_S, Y_BRICK, X_E);
 
   // ============================== hall / Luftraum (ground floor, double height) ==============================
-  // glass partition below the mezzanine
-  for (let x = X_W + 1.375; x < X_ER; x += 1.375) b.box("metal", [x, Y_EDGE - 0.02, (ZG + ZU - 0.38) / 2], [0.05, 0.06, ZU - 0.38 - ZG], "#c9cbcd");
-  b.box("metal", [(X_W + X_ER) / 2, Y_EDGE - 0.02, ZG + 2.25], [X_ER - X_W, 0.06, 0.05], "#c9cbcd");
-  b.box("matte", [(X_W + X_ER) / 2, Y_EDGE - 0.02, ZG + 0.06], [X_ER - X_W, 0.08, 0.12], "#8d9093");
-  hallBench(b, [-8.4, -8.3, ZG], 90);
-  hallBench(b, [-6.2, -8.3, ZG], 90);
-  hallBench(b, [-3.2, -9.2, ZG], 0);
-  b.box("matte", [-9.6, -7.4, ZG + 0.9], [1.6, 1.1, 1.8], "#e6e6e2"); // machines
-  b.box("gloss", [-9.6, -7.96, ZG + 1.15], [1.1, 0.01, 0.7], "#1b232b");
-  b.box("matte", [-1.2, -7.3, ZG + 0.8], [1.3, 1.0, 1.6], "#dcdcd8");
-  b.box("matte", [-1.2, -7.81, ZG + 0.5], [1.3, 0.01, 0.5], "#27407a");
-  for (const x of [-9.6, -6.85, -4.1, -1.35, 1.4, 4.15]) {
-    b.box("metal", [x - 1.375, Y_S + 0.22, ZG + 0.55], [1.5, 0.08, 0.5], "#b4b6b8"); // radiators under the windows
+  // From hall_luftraum*.jpg: oak parquet, concrete window wall with column radiators, glazed rooms under the
+  // mezzanine, machines at the west end, two blue workbenches, crane with chain hoists, prismatic bell pendants.
+  hallPartition(b, [X_W, Y_EDGE - 0.03], [DEMO_DECK_X, Y_EDGE - 0.03]);
+  hallPartition(b, [DEMO_DECK_X - 0.03, Y_EDGE], [DEMO_DECK_X - 0.03, DEMO_DECK_Y]);
+  hallPartition(b, [DEMO_DECK_X, DEMO_DECK_Y - 0.03], [X_ER, DEMO_DECK_Y - 0.03]);
+  // rooms behind the glass: white lab tables, boxes, ceiling lights
+  for (const y of [Y_EDGE + 0.95, Y_EDGE + 2.25])
+    for (let x = X_W + 1.3; x < DEMO_DECK_X - 0.8; x += 2.05) {
+      desk(b, [x, y, ZG], 0, 0);
+      if (r() < 0.6) b.box("matte", [x + (r() - 0.5) * 0.8, y + 0.1, ZG + 0.86], [0.4 + r() * 0.2, 0.3, 0.22], r() < 0.5 ? WHITE : "#d9c9a8");
+    }
+  for (let x = X_W + 1.4; x < X_ER; x += 2.75)
+    for (const y of [Y_EDGE + 0.8, Y_EDGE + 2.2]) b.box("glow", [x, y, ZU - 0.395], [1.1, 0.06, 0.02], "#ffffff");
+
+  // window wall: column radiators, socket strip, junction boxes
+  for (const x of [-9.6, -6.6, -3.5, -0.4, 2.7]) columnRadiator(b, x, Y_S + 0.22, ZG + 0.22, 0.85);
+  for (let x = X_W + 0.8; x < X_ER - 0.3; x += 0.9) {
+    b.box("matte", [x, Y_S + 0.165, ZG + 1.3], [0.08, 0.03, 0.08], "#e9e9e6");
+    b.rod("matte", [x, Y_S + 0.17, ZG + 1.3], [x, Y_S + 0.185, ZG + 1.3], 0.022, "#a9aaa5");
   }
-  for (const x of [-9, -6, -3, 0, 3]) pendant(b, x, -9.75, ZU + 0.75);
-  // overhead crane
-  for (const y of [Y_S + 0.5, Y_EDGE - 0.35]) b.box("metal", [(X_W + X_ER) / 2, y, ZC - 0.75], [X_ER - X_W - 0.4, 0.18, 0.3], "#77797c");
-  b.box("matte", [-5, (Y_S + Y_EDGE) / 2, ZC - 0.55], [0.32, Y_EDGE - Y_S - 0.5, 0.38], "#2b6fb8");
-  b.box("matte", [-5, -8.7, ZC - 0.95], [0.5, 0.6, 0.42], "#2b6fb8");
-  b.box("matte", [-5, -8.7, ZC - 1.0], [0.52, 0.2, 0.12], "#e8c21e");
-  for (const dx of [-0.08, 0.08]) b.rod("metal", [-5 + dx, -8.7, ZC - 1.2], [-5 + dx, -8.7, ZG + 1.5], 0.012, "#aaadb0");
-  b.box("matte", [-5, -8.7, ZG + 1.4], [0.12, 0.08, 0.22], "#e8c21e");
+  for (const x of [-8.1, -2.0, 1.2]) b.box("matte", [x, Y_S + 0.17, ZG + 1.7], [0.22, 0.05, 0.3], "#dedfdb");
+  b.box("matte", [-5.0, Y_S + 0.17, ZG + 1.45], [0.08, 0.03, 0.08], "#c8251d");
+  // floor boxes in the parquet
+  for (const [x, y] of [[-7.4, -9.2], [-5.9, -9.6], [-3.4, -8.0], [0.3, -9.0], [-9.2, -7.3]] as [number, number][]) {
+    b.box("matte", [x, y, ZG + 0.002], [0.3, 0.3, 0.004], "#6f6c66");
+    b.box("metal", [x, y, ZG + 0.0045], [0.25, 0.25, 0.002], "#a6a39c");
+  }
+
+  // machines at the west end, workbenches in the middle (fronts face east, toward the event room)
+  pressBrake(b, [-10.35, -9.1, ZG], 90);
+  enclosedMachine(b, [-8.75, -9.6, ZG], 90);
+  pickPlace(b, [-7.05, -9.65, ZG], 90);
+  enclosedMachine(b, [-10.3, -7.3, ZG], 90);
+  hallBench(b, [-4.6, -8.35, ZG], 90);
+  hallBench(b, [-2.15, -8.55, ZG], 90);
+  hallBench(b, [-2.15 - 0.8, -8.55, ZG], -90);
+
+  // pendants: one row along the windows, one down the middle (staggered heights like the photos)
+  for (const x of [-9.4, -6.6, -3.8, -1.0, 1.8]) bellPendant(b, x, -9.7, ZU + 0.45);
+  for (const [i, x] of [-10.0, -8.6, -7.2, -5.8, -4.4, -3.0].entries()) bellPendant(b, x, -7.9, ZU + 0.75 + (i % 2) * 0.35);
+
+  // overhead crane: yellow runways, blue bridge + trolley, chain hoists down to the floor
+  for (const y of [Y_S + 0.45, Y_EDGE - 0.3]) {
+    b.box("matte", [(X_W + DEMO_DECK_X) / 2, y, ZC - 0.6], [DEMO_DECK_X - X_W - 0.3, 0.14, 0.22], "#e3c11f");
+    for (let x = X_W + 1.0; x < DEMO_DECK_X; x += 2.75) b.box("metal", [x, y, ZC - 0.44], [0.06, 0.06, 0.12], STEEL);
+  }
+  b.box("matte", [-4.6, (Y_S + Y_EDGE) / 2, ZC - 0.47], [0.3, Y_EDGE - Y_S - 0.55, 0.26], "#2b5fb8");
+  b.box("matte", [-4.6, -9.35, ZC - 0.78], [0.62, 0.5, 0.34], "#2b5fb8");
+  b.rod("matte", [-4.95, -9.35, ZC - 0.8], [-5.2, -9.35, ZC - 0.8], 0.13, "#1e1f22");
+  chainHoist(b, -4.6, -9.35, ZC - 0.95, ZG + 1.05, ZG + 0.25);
+  // free-standing hoists hanging from the runway near the windows
+  for (const x of [-6.0, 0.6]) {
+    b.box("matte", [x, Y_S + 0.45, ZC - 0.8], [0.25, 0.22, 0.22], "#2b5fb8");
+    chainHoist(b, x, Y_S + 0.45, ZC - 0.9, ZG + 0.8 + (x > 0 ? 0.6 : 0), ZG + 0.12);
+  }
+  b.box("matte", [0.6, Y_S + 0.47, ZG + 1.72], [0.1, 0.08, 0.16], "#e8c21e");
+
   // wire-frame art on the concrete end wall
   const art: [number, number, number, number][] = [
     [-9.8, 0.3, -9.8, 2.1], [-9.8, 2.1, -8.6, 2.1], [-8.6, 2.1, -8.6, 1.2], [-8.6, 1.2, -9.3, 1.2], [-9.3, 1.2, -9.3, 0.6], [-9.3, 0.6, -7.9, 0.6],
     [-7.9, 0.6, -7.9, 1.9], [-7.9, 1.9, -7.2, 1.9], [-7.2, 1.9, -7.2, 0.3], [-8.6, 0.3, -8.6, 0.6], [-9.8, 0.3, -8.6, 0.3], [-8.25, 1.55, -7.9, 1.55],
   ];
-  for (const [y0, z0, y1, z1] of art) b.bar("matte", [X_W + 0.04, y0, z0], [X_W + 0.04, y1, z1], 0.035, "#17181a");
+  for (const [y0, z0, y1, z1] of art) b.bar("matte", [X_W + 0.04, y0, z0 - 1.0], [X_W + 0.04, y1, z1 - 1.0], 0.035, "#17181a");
 
   // ============================== stepped event room ==============================
   for (const { x0, x1, y0, y1, z } of eventDeck()) {

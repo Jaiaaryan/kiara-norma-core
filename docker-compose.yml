@@ -19,7 +19,7 @@ services:
       STATION_URL: ${STATION_URL:-ws://host.docker.internal:8889/api}
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
-    # Real mode: pass the Feetech USB servo adapters through (see sim/config/bench.yaml -> arms[].hardware.port)
+    # Real mode: pass the Feetech USB servo adapters through (see the active bench profile's hardware ports)
     # devices:
     #   - /dev/ttyACM0:/dev/ttyACM0
     #   - /dev/ttyACM1:/dev/ttyACM1

@@ -1,12 +1,12 @@
 # The rig we built at the hackathon (photos: white table, base board with printed ArUco sheets, black ElRobots
-# with the STOCK gripper holding a plain multimeter probe, Extech EX330 on its kickstand, camera pole).
+# with a horn-mounted holder for each multimeter probe, Extech EX330 on its kickstand, camera pole).
 # Same format as bench.yaml. Units: meters / degrees. World: origin = table-top centre, x right, y away from the
 # operator, z up.
 
 bench:
   id: hackathon
   name: "Hackathon rig"
-  description: "What we built in 24 h: two ElRobots with stock grippers and plain probes, one Extech EX330, cameras + AI."
+  description: "What we built in 24 h: two ElRobots with horn-mounted probe holders, one Extech EX330, cameras + AI."
 
 sim:
   timestep: 0.002
@@ -56,21 +56,23 @@ board:
 dut:
   ssh: null         # {host, user, path, restart} for key-based Pi deployment; null prompts the operator
 
-arms:               # both clamped to the back edge of the base board, facing the HAT
-  - name: follower
-    base: [0.16, 0.10, 0.016]
-    yaw_deg: 133
+arms:               # shared with the lab: both at the back edge of the baseboard, facing the HAT
+  # Placement measured 2026-12-05 (bench photo + calibrated top cam): both arms on the back edge of the baseboard,
+  # facing the operator (-y), the EX330 between them. Teach the exact poses: Settings -> Arm position.
+  - name: follower      # RIGHT arm (seen from the operator), black probe
+    base: [0.095, 0.13, 0.016]
+    yaw_deg: 180
     color: "#18181a"
     tool: probe_black
     home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
-    hardware: {bus: "5B3E090139", port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus = NormaCore Station bus serial (robot/: kiara follower)
-  - name: leader
-    base: [-0.16, 0.10, 0.016]
-    yaw_deg: -133
+    hardware: {bus: "5B3E090139", port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus = NormaCore Station bus serial
+  - name: leader        # LEFT arm, red probe
+    base: [-0.115, 0.12, 0.016]
+    yaw_deg: 180
     color: "#18181a"
     tool: probe_red
     home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
-    hardware: {bus: null, port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus: its Station serial once it is wired (null = twin only)
+    hardware: {bus: "5B3D049434", port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # Station bus serial ("auto": the one other 12 V bus; null = twin only)
 
 gripper:
   # Printed multimeter-probe holder (public/models/elrobot/Multimeter_Holder.stl, from print/multimeterholder.stl on
@@ -119,19 +121,17 @@ instruments:
     model: "Extech EX330"
     kind: handheld_dmm
     has_api: false               # no remote interface: the display is read by camera + AI
-    pos: [0.42, 0.03]
-    yaw_deg: -12
+    pos: [-0.010, 0.035, 0.016]  # on the baseboard between the arms, display toward the operator (top cam, 2026-12-05)
+    yaw_deg: 0
     size: [0.075, 0.040, 0.150]  # w, d, h with the orange holster
-    tilt_deg: 28                 # leaning back on the kickstand
+    tilt_deg: 60                 # mostly face-up on the baseboard (top cam sees the whole face)
     screen: {center: [0.0, 0.112], size: [0.050, 0.026]}   # front-face coords (x from centre, z from bottom)
     jacks: {V: [0.021, 0.014], COM: [0.0, 0.014]}
     scpi: null
 
 cables:   # red lead: leader probe -> V, black lead: follower probe -> COM
-  - {name: red_probe_lead, from: {instrument: dmm, jack: V}, to: {arm: leader}, length: 0.39, radius: 0.0018, segments: 16, color: "#c41e1e",
-     route: [[0.462, -0.035, 0.016], [0.478, 0.002, 0.009], [0.472, 0.173, 0.009], [0.424, 0.195, 0.009], [-0.202, 0.195, 0.009], [-0.229, 0.131, 0.024]]}
-  - {name: black_probe_lead, from: {instrument: dmm, jack: COM}, to: {arm: follower}, length: 0.36, radius: 0.0018, segments: 15, color: "#161616",
-     route: [[0.392, -0.015, 0.014], [0.348, 0.018, 0.009], [0.326, 0.140, 0.009], [0.276, 0.154, 0.024], [0.234, 0.132, 0.024]]}
+  - {name: red_probe_lead, from: {instrument: dmm, jack: V}, to: {arm: leader}, length: 0.39, radius: 0.0018, segments: 16, color: "#c41e1e"}
+  - {name: black_probe_lead, from: {instrument: dmm, jack: COM}, to: {arm: follower}, length: 0.36, radius: 0.0018, segments: 15, color: "#161616"}
 
 cameras:
   overview:   # phone (IP Webcam app) straight above the desk. Pose/FOV below are placeholders: the calibration

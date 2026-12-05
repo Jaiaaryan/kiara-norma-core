@@ -128,6 +128,7 @@ class StationBridge:
         self.thread: threading.Thread | None = None
         self.connected = False
         self.err: str | None = None
+        self.skipped: dict[str, str] = {}   # configured arms left twin-only at connect (bus missing / not calibrated)
         self.fault: str | None = None   # set by the stream loop (stale state, motor error); sim halts on it
         self.sent = 0
         self._stream_task = None
@@ -172,18 +173,30 @@ class StationBridge:
                         f"(set STATION_URL / real.station_url if it runs elsewhere)")
             raise RuntimeError(self.err)
         positions = {}
-        for name, link in self.links.items():
+        self.skipped = {}
+        have = ", ".join(f"{b.serial} ({role(b)}, {b.voltage_v:.1f} V)" for b in self.buses()) or "none"
+        claimed = {lk.serial for lk in self.links.values()}
+        for name, link in list(self.links.items()):
+            if link.serial == "auto":   # hardware.bus: auto -> the one 12 V bus no other arm claims
+                free = [b.serial for b in self.buses() if b.serial not in claimed and role(b) == "follower"]
+                if len(free) != 1:
+                    self.skipped[name] = f"bus auto: {len(free)} unassigned follower buses (buses: {have})"
+                    del self.links[name]
+                    continue
+                link.serial = free[0]
+                claimed.add(free[0])
             bus = self.bus(link.serial)
-            if bus is None:
-                have = ", ".join(f"{b.serial} ({role(b)}, {b.voltage_v:.1f} V)" for b in self.buses()) or "none"
-                self.err = f"{name}: bus {link.serial} not on the Station (buses: {have})"
-                raise RuntimeError(self.err)
             arm_cfg = next(a for a in self.cfg["arms"] if a["name"] == name)
-            why = check_bus(bus, bool((arm_cfg.get("hardware") or {}).get("allow_low_voltage")))
-            if why:
-                self.err = f"{name}: {why}"
-                raise RuntimeError(self.err)
+            why = (f"bus {link.serial} not on the Station (buses: {have})" if bus is None
+                   else check_bus(bus, bool((arm_cfg.get("hardware") or {}).get("allow_low_voltage"))))
+            if why:   # this arm stays twin-only; the others still connect
+                self.skipped[name] = why
+                del self.links[name]
+                continue
             positions[name] = link.angles(bus).tolist()
+        if not self.links:
+            self.err = "; ".join(f"{n}: {w}" for n, w in self.skipped.items())
+            raise RuntimeError(self.err)
         for link in self.links.values():
             await self._hold(link)
         self.connected = True
@@ -309,7 +322,8 @@ class StationBridge:
                           else round(float(np.degrees(np.max(np.abs(link.target - q)))), 2)}
         age = self.client.frame_age_ms() if self.client else None
         return {"driver": self.driver, "url": self.url, "connected": self.connected, "arms": list(self.links) if self.connected else [],
-                "error": self.err, "fault": self.fault, "frame_age_ms": None if age is None else round(age),
+                "error": self.err, "fault": self.fault,
+                "skipped": [f"{n} twin-only: {w}" for n, w in self.skipped.items()], "frame_age_ms": None if age is None else round(age),
                 "buses": buses, "arm_state": arms, "speed": self.speed, "accel": self.accel}
 
 
