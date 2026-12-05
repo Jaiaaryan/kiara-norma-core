@@ -183,6 +183,20 @@ class WorldView:
         x, y = _apply(self.H, [[u, v]])[0]
         return float(x), float(y)
 
+    def rectify(self, img: np.ndarray, width: int = 960) -> tuple[np.ndarray, np.ndarray]:
+        """The work area seen from straight above, filling a picture `width` pixels wide: (picture, M), where M maps
+        a full-frame pixel to a pixel of that picture. The side of the work area that is at the top of the camera
+        image stays at the top. Only the table surface is right in it: anything standing up looks stretched."""
+        poly = self.poly.astype(np.float32)
+        if cv2.contourArea(poly, oriented=True) < 0:  # make the corners run clockwise as seen in the image
+            poly = poly[::-1]
+        poly = np.roll(poly, -int(np.argmin(poly.sum(axis=1))), axis=0)  # start at the top-left one
+        g = _apply(self.H, poly)
+        across, down = np.linalg.norm(g[1] - g[0]), np.linalg.norm(g[3] - g[0])  # metres
+        height = max(1, round(width * down / across))
+        M = cv2.getPerspectiveTransform(poly, np.float32([[0, 0], [width, 0], [width, height], [0, height]]))
+        return cv2.warpPerspective(img, M, (width, height), flags=cv2.INTER_LINEAR), M
+
     def crop(self, img: np.ndarray) -> np.ndarray:
         """The work area only: everything outside it blacked out, cut to its bounding box."""
         mask = np.zeros(img.shape[:2], np.uint8)

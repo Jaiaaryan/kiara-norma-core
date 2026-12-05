@@ -95,3 +95,23 @@ def test_yaw_fit_takes_up_a_base_that_reads_its_turn_too_large():
     u, v = project([[0.10, 0.05, 0.0]])[0]  # LAYOUT point = grid (0.05, -0.10)
     assert np.allclose(m.pixel_to_table(u, v), yaw_warp(R @ [0.05, -0.10] + t, k), atol=0.003)
     assert np.allclose(m.table_to_pixel(*m.pixel_to_table(u, v)), [u, v], atol=1e-6)
+
+
+def test_rectify_puts_the_work_area_upright_and_maps_points():
+    import cv2
+    from kiara.markers.grid import world_view
+
+    g = make_grid()
+    v = world_view(np.zeros((H, W, 3), np.uint8), g, corners())
+    img = np.zeros((H, W, 3), np.uint8)
+    flat, M = v.rectify(img, 400)
+    x0, y0, x1, y1 = g.roi_box()
+    long_side, short_side = max(x1 - x0, y1 - y0), min(x1 - x0, y1 - y0)
+    assert flat.shape[1] == 400 and flat.shape[0] in (round(400 * short_side / long_side), round(400 * long_side / short_side))
+    # equal steps on the table are equal steps in the flat picture
+    pts = np.array([project([[0.05, 0.02 + 0.03 * k, 0.0]])[0] for k in range(4)])
+    f = cv2.perspectiveTransform(pts.reshape(-1, 1, 2), M).reshape(-1, 2)
+    d = np.linalg.norm(np.diff(f, axis=0), axis=1)
+    assert np.allclose(d, d[0], rtol=0.02)
+    back = cv2.perspectiveTransform(f.reshape(-1, 1, 2), np.linalg.inv(M)).reshape(-1, 2)
+    assert np.allclose(back, pts, atol=1e-6)

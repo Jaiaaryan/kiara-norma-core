@@ -38,7 +38,7 @@ def index() -> FileResponse:
 
 
 # What the last world frame was cut to, so a click on the displayed image maps back to full-frame pixels.
-_world: dict = {"box": None, "size": None, "view": None}
+_world: dict = {"box": None, "flat": None, "size": None, "view": None}
 
 
 # The teach tab works from marker positions found once, with a clear view of the table: while the arm and a hand
@@ -94,11 +94,10 @@ def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target:
     if role == "world" and target and view:
         out = draw_targets(out, table, view, target)
     if role == "world":
-        cut = bool(roi and view)
-        if cut:
-            out = view.crop(out)
-        _world.update(box=view.box if cut else (0, 0, img.shape[1], img.shape[0]),
-                      size=(img.shape[1], img.shape[0]), view=view)
+        flat = None
+        if roi and view:  # the work area from straight above, filling the picture
+            out, flat = view.rectify(out, UI_WIDTH)
+        _world.update(box=(0, 0, img.shape[1], img.shape[0]), flat=flat, size=(img.shape[1], img.shape[0]), view=view)
     if out.shape[1] > UI_WIDTH:  # display copy; the page maps clicks back with the frame's aspect, not its size
         out = cv2.resize(out, (UI_WIDTH, round(out.shape[0] * UI_WIDTH / out.shape[1])), interpolation=cv2.INTER_AREA)
     ok, jpg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 80])
@@ -131,6 +130,11 @@ def _click(u: float, v: float, w: int, h: int) -> tuple[float, float] | None:
     """A click at (u, v) on the displayed world image of size (w, h) as a full-frame pixel."""
     if not _world["box"] or w <= 0 or h <= 0:
         return None
+    if _world.get("flat") is not None:  # the picture shown is the flattened work area: undo that
+        wide = UI_WIDTH  # rectify() made it this wide; the page may show it scaled
+        p = cv2.perspectiveTransform(np.array([[[u * wide / w, v * wide / w]]], np.float64),
+                                     np.linalg.inv(_world["flat"]))[0, 0]
+        return float(p[0]), float(p[1])
     x0, y0, x1, y1 = _world["box"]
     return x0 + u * (x1 - x0) / w, y0 + v * (y1 - y0) / h
 
