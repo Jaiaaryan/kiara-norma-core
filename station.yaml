@@ -9,8 +9,13 @@ drivers:
   system-info: true
   usb-video:
     enabled: true
-    resize_target: 480
-    formats: []
+    resize_target: 480  # short side after resize; frames come out e.g. 640x480 (4:3) or 853x480 (16:9)
+    # Empty formats = Station's legacy order: MJPEG, highest fps, LOWEST resolution (that gave 298x224).
+    # Ask for the largest mode first; fall back to raw YUV / Apple 420v if MJPEG is not offered.
+    formats:
+      - max@maxfps,mjpeg
+      - max@maxfps,yuyv
+      - max@maxfps,420v
     frame-skip: 0
     codec: vp8
     keyframe-interval: 1s
