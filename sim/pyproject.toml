@@ -12,6 +12,8 @@ dependencies = [
   "uvicorn[standard]>=0.30",
   "pyyaml>=6.0",
   "pydantic>=2.7",
+  "websockets>=13",       # NormaCore Station client (real mode, benchsim/station.py)
+  "protobuf>=7.35",       # Station protocol stubs (benchsim/normacore/proto, generated with protoc 7.35)
 ]
 
 [project.optional-dependencies]

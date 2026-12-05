@@ -991,9 +991,20 @@ export async function runPlan(opts: { demo?: boolean; report?: boolean; reuseMet
   const { plan, running, benchSwitching } = useBench.getState();
   if (!plan || running || benchSwitching) return;
   const bench = useBench.getState();
-  if (bench.state?.mode === "real" && !bench.scene?.arms.every((arm) => bench.state?.hardware?.arms.includes(arm.name))) {
-    log("error", "Both physical ElRobot servo buses must be connected.");
-    return;
+  if (bench.state?.mode === "real") {
+    // Station bridge: arms with a bus are driven, the rest move in the twin only (lets one real arm run a full plan).
+    const driven = bench.state.hardware?.arms ?? [];
+    if (!bench.state.hardware?.connected || driven.length === 0) {
+      log("error", "No physical ElRobot connected (Settings -> Real robot).");
+      return;
+    }
+    const twinOnly = (bench.scene?.arms ?? []).filter((arm) => !driven.includes(arm.name)).map((arm) => arm.name);
+    if (twinOnly.length) log("warn", `Real run with ${twinOnly.join(", ")} in the twin only: its probe readings are not physical.`);
+    const limp = driven.filter((arm) => bench.state?.hardware?.arm_state?.[arm]?.torque === false);
+    if (limp.length) {
+      log("error", `Torque is off on ${limp.join(", ")}: hold torque first (Settings -> Real robot).`);
+      return;
+    }
   }
   demoMode = Boolean(opts.demo);
   stopFlag = false;

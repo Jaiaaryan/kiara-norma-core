@@ -8,6 +8,7 @@ import { simPost, skill } from "@/lib/sim";
 import { useBench } from "@/lib/store";
 import type { ArmName, CameraRole } from "@/lib/types";
 import { Btn, Group, Row, Section, Segmented, Title } from "../kit";
+import { ArmHardwareControls } from "./RobotSetup";
 
 const R2D = 180 / Math.PI;
 
@@ -299,6 +300,18 @@ function Snapshots() {
   );
 }
 
+/** Real mode: is this arm physical, and its torque / sync controls. */
+function RealArm({ arm }: { arm: ArmName }) {
+  const hw = useBench((s) => (s.state?.mode === "real" ? s.state.hardware : null));
+  if (!hw) return null;
+  const real = hw.arms.includes(arm);
+  return (
+    <Section label={real ? "Real arm" : "Twin only"}>
+      {real ? <ArmHardwareControls arm={arm} /> : <p className="text-[11px] text-grey m-0">This arm has no Station bus (arms.*.hardware.bus): it only moves in the twin.</p>}
+    </Section>
+  );
+}
+
 export function ManualPanel() {
   const [arm, setArm] = useState<ArmName>("leader");
   return (
@@ -317,6 +330,7 @@ export function ManualPanel() {
           ]}
         />
       </div>
+      <RealArm arm={arm} />
       <ProbeHere arm={arm} />
       <Cartesian arm={arm} />
       <Joints arm={arm} />

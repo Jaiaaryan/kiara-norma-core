@@ -19,7 +19,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from .dut import read_pi_source
-from . import instruments, topcam, vision
+from . import armcal as armcal_mod, instruments, topcam, vision
 from .boards import list_boards
 from .electrical import DMM_MODES
 from .scene import list_benches
@@ -29,14 +29,16 @@ from .skills import SkillError, Skills
 sim: Simulator | None = None
 skills: Skills | None = None
 tracker: topcam.TopCamTracker | None = None
+armcal: armcal_mod.ArmCal | None = None
 active_skills = 0
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global sim, skills, tracker
+    global sim, skills, tracker, armcal
     sim = Simulator()
     skills = Skills(sim)
+    armcal = armcal_mod.ArmCal(sim)
     sim.start()
     tracker = topcam.TopCamTracker(sim)
     sim.camera_source = (tracker.cfg() or {}).get("source", "twin") if tracker.cal else "twin"
@@ -241,6 +243,119 @@ def set_mode(req: ModeReq):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"ok": True, "mode": sim.mode, "hardware": sim.hw.status() if sim.hw else None}
+
+
+# ------------------------------------------------------------------ real robot (NormaCore Station, station.py)
+@app.get("/api/robot/station")
+async def robot_station():
+    """Read-only look at the Station (works in sim mode): which servo buses it sees, their role and calibration."""
+    from .station import DEFAULTS, probe_station
+    if sim.mode == "real" and sim.hw is not None and hasattr(sim.hw, "buses"):
+        return {"url": sim.hw.url, "reachable": True, "buses": sim.hw.status()["buses"], "connected": True}
+    import os
+    url = os.environ.get("STATION_URL") or (sim.cfg.get("real") or {}).get("station_url") or DEFAULTS["station_url"]
+    try:
+        r = await asyncio.wait_for(probe_station(url), 8)
+    except Exception as e:  # noqa: BLE001
+        r = {"url": url, "reachable": False, "buses": [], "error": str(e)}
+    arms = {a["name"]: (a.get("hardware") or {}).get("bus") for a in sim.cfg["arms"]}
+    return {**r, "connected": False, "configured": arms, "driver": (sim.cfg.get("real") or {}).get("driver", "station")}
+
+
+class TorqueReq(BaseModel):
+    arm: str
+    enabled: bool
+
+
+@app.post("/api/robot/torque")
+def robot_torque(req: TorqueReq):
+    """Hold (true) or release (false) a real arm. Released = limp: support it first; the twin follows it by hand."""
+    try:
+        sim.set_torque(req.arm, req.enabled)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
+    return {"ok": True, "hardware": sim.hw.status() if sim.hw else None}
+
+
+class ArmReq(BaseModel):
+    arm: str | None = None
+
+
+@app.post("/api/robot/sync")
+def robot_sync(req: ArmReq):
+    """Twin <- measured joints (after the real arm stopped short or was moved by hand)."""
+    return {"ok": True, "synced": sim.sync_from_real(req.arm)}
+
+
+# ------------------------------------------------------------------ arm base teaching (armcal.py)
+@app.get("/api/armcal")
+def armcal_status(arm: str):
+    if arm not in sim.ctrl:
+        raise HTTPException(404, f"unknown arm {arm}")
+    return {**armcal.status(arm), "targets": armcal.targets()}
+
+
+class TouchReq(BaseModel):
+    arm: str
+    target: str | None = None
+    force: bool = False
+    height_mm: float = 10.0
+
+
+def _armcal_call(fn, *a, **kw):
+    try:
+        return _jsonable(fn(*a, **kw))
+    except (ValueError, RuntimeError, FileNotFoundError) as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@app.post("/api/armcal/record")
+def armcal_record(req: TouchReq):
+    """The needle is on target `target` now: store the arm's joints (measured in real mode)."""
+    return _armcal_call(armcal.record, req.arm, req.target)
+
+
+@app.post("/api/armcal/remove")
+def armcal_remove(req: TouchReq):
+    return _armcal_call(armcal.remove, req.arm, req.target)
+
+
+@app.post("/api/armcal/fit")
+def armcal_fit(req: TouchReq):
+    return _armcal_call(armcal.fit, req.arm)
+
+
+@app.post("/api/armcal/kiara")
+def armcal_kiara(req: TouchReq):
+    """Base pose from the kiara console's taught fit (robot/calibration/table_grid.yaml). Not installed yet."""
+    return _armcal_call(armcal.from_kiara, req.arm)
+
+
+@app.post("/api/armcal/install")
+def armcal_install(req: TouchReq):
+    if any(c.traj is not None for c in sim.ctrl.values()):
+        raise HTTPException(409, "wait for motion to stop")
+    return _armcal_call(armcal.install, req.arm, force=req.force)
+
+
+@app.post("/api/armcal/reset")
+def armcal_reset(req: TouchReq):
+    return _armcal_call(armcal.reset, req.arm)
+
+
+@app.post("/api/armcal/goto")
+async def armcal_goto(req: TouchReq):
+    """Check a target: needle straight down, height_mm above it (planned, collision-free)."""
+    t = next((t for t in armcal.targets() if t["id"] == req.target), None)
+    if t is None:
+        raise HTTPException(404, f"unknown target {req.target}")
+    if sim.estop:
+        raise HTTPException(423, "E-stop active")
+    xyz = [t["world"][0], t["world"][1], t["world"][2] + req.height_mm / 1000]
+    try:
+        return _jsonable(await skills.move_to(req.arm, xyz))
+    except SkillError as e:
+        return {"ok": False, "error": str(e)}
 
 
 class OverrideReq(BaseModel):

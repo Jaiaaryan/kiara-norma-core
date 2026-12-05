@@ -24,7 +24,9 @@ Next.js 16 (repo root, :3000)                     Python sim/robot server (sim/,
                                                   ├─ benchsim/vision.py   ArUco/PnP, rectify, grid crops, snap
                                                   ├─ benchsim/topcam.py   real top cam (IP webcam): desk calibration + live board tracking
                                                   ├─ benchsim/electrical.py  red-vs-black signal → DMM / scope (settings, clipping, hum)
-                                                  ├─ benchsim/hardware.py Feetech ST3215 bridge (real mode)
+                                                  ├─ benchsim/station.py  real mode: joint goals -> NormaCore Station
+                                                  ├─ benchsim/armcal.py   teach arm base poses (touch markers)
+                                                  ├─ benchsim/hardware.py direct Feetech bridge (fallback)
                                                   ├─ benchsim/instruments.py SCPI (optional)
                                                   └─ tools/make_probe_gripper.py  printable gripper STLs (manifold3d)
 ```
@@ -54,6 +56,16 @@ cd sim && PYTHONPATH=. uv run python -c "..."   # headless sim experiments
 - Work is pushed to `https://github.com/Jaiaaryan/kiara-norma-core` (git remote `kiara`), branch `beklein/pcb-bench-twin`. The local branch already tracks it, so `git add -A && git commit && git push` is all it takes.
 - Never push to their `main`. This branch has no history in common with `main` (separate project), so don't merge or rebase onto it; a PR would need the project moved into a subfolder first.
 - Auth is the `gh` CLI (account `beklein`, push access); no browser needed. Never commit `.env`.
+
+## Real robot (robot/ + NormaCore Station)
+
+- `robot/` is the team's arm workspace (kiara-norma-core `main`), pulled in as a **git subtree**. Update it with `git subtree pull --prefix=robot kiara main` (commit or stash first). Their rules for moving the arm are in `robot/AGENTS.md` (safety section): follow them. Don't run their `scripts/checkpoint.sh` from here (it commits and pushes this whole repo).
+- Chain: NormaCore Station (servo driver + calibration UI, `robot/scripts/run-station.sh`, :8889) <- `sim/benchsim/station.py` streams the twin's joint trajectories (30 Hz) and reads the measured joints back. The twin's arm is the same URDF as upstream `elrobot-ik`, so angles map 1:1 through Station's calibrated arcs. The protocol client is vendored in `sim/benchsim/normacore/` (MIT, norma-core v0.1.0-beta.12).
+- Config: `arms[].hardware.bus` = Station bus serial (arms without one stay twin-only in real mode), `real:` block (url, speed/accel capped 1200/60, `vmax_scale`). Env `STATION_URL` overrides. Docker: run Station with `STATION_WEB=0.0.0.0:8889`.
+- UI: Settings -> Real robot (Station buses, connect, torque hold/release, sync) and Arm position (touch desk targets, fit base pose + base yaw scale, or import the kiara console's taught fit). Manual has the torque buttons too. Taught poses: `sim/config/armcal_<bench>.json`.
+- Only one program commands an arm: stop the kiara console / `elrobot-ik` before connecting the twin (cameras via `elrobot-ik` are fine).
+- No contact sensor on the real probes yet: in real mode a descent to the planned press depth counts as contact; the reading confirms it (floating DMM = miss). Servo-load contact sensing is the next step.
+- Test without hardware: `cd sim && PYTHONPATH=. uv run python tools/fake_station.py [--short-base 160]`, then switch to real.
 
 ## Conventions
 

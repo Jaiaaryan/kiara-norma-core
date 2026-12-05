@@ -15,6 +15,9 @@ services:
       - ./sim/dut:/app/sim/dut            # the program that runs on the board under test (relay_blink.py)
     environment:
       BENCH: ${BENCH:-lab}                # start bench profile: lab | hackathon (switchable in the app)
+      # Real mode: NormaCore Station on this host (STATION_WEB=0.0.0.0:8889 robot/scripts/run-station.sh)
+      STATION_URL: ${STATION_URL:-ws://host.docker.internal:8889/api}
+    extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
     # Real mode: pass the Feetech USB servo adapters through (see sim/config/bench.yaml -> arms[].hardware.port)
     # devices:

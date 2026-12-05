@@ -28,7 +28,12 @@ class Skills:
     # ---------------------------------------------------------------- helpers
     @property
     def mot(self):
-        return self.sim.cfg["motion"]
+        """Motion limits. Real mode: velocity / acceleration / jerk scaled by real.vmax_scale (default 0.5)."""
+        m = self.sim.cfg["motion"]
+        if self.sim.mode != "real":
+            return m
+        k = float((self.sim.cfg.get("real") or {}).get("vmax_scale", 0.5))
+        return {**m, "vmax": [v * k for v in m["vmax"]], "amax": [v * k for v in m["amax"]], "jmax": [v * k for v in m["jmax"]]}
 
     def _others(self, arm: str) -> dict:
         return {a: q for a, q in self.sim.all_q().items() if a != arm}
@@ -54,6 +59,8 @@ class Skills:
         with self.sim.lock:
             if self.sim.estop:
                 raise SkillError("E-stop is latched")
+            if not self.sim.arm_live(arm):
+                raise SkillError(f"{arm}: torque is off on the real arm (Settings -> Robot hardware -> hold torque)")
             self.sim.execute(arm, traj, guard, label)
         t0 = time.time()
         while not self.sim.ctrl[arm].done.is_set():
@@ -308,7 +315,7 @@ class Skills:
             "ok": guard.triggered_at is not None or self.sim.mode == "real",
             "arm": arm, "target_fixture_mm": [round(x, 2), round(y, 2)] if frame == "fixture" else None,
             "tcp": tcp.round(4).tolist(), "tcp_fixture_mm": [round(fx, 2), round(fy, 2)],
-            "touched": guard.triggered_at is not None, "plan": info,
+            "touched": self._touched(guard), "plan": info,
             "elapsed_s": round(t_app + t_desc, 2),
             "contact_height_mm": round((tcp[2] - top) * 1000, 2),
             "probe": self.sim.probe_state(arm),
@@ -316,8 +323,15 @@ class Skills:
         if self.sim.mode == "sim":
             res["sim_truth"] = contact  # ground truth for debugging (hidden from the AI)
         if guard.triggered_at is None:
-            res["warning"] = "contact switch did not trip during the guarded descent"
+            res["warning"] = ("real arm: no contact sensor, the needle went to the planned press depth - confirm with the "
+                              "reading (a floating DMM = no contact)" if self.sim.mode == "real"
+                              else "contact switch did not trip during the guarded descent")
         return res
+
+    def _touched(self, guard) -> bool:
+        """Contact switch tripped. Real mode: the arms have no contact sensor (servo-load sensing is a TODO), so a
+        descent that ran to its planned press depth counts as touching; the reading confirms it (floating = miss)."""
+        return guard.triggered_at is not None or self.sim.mode == "real"
 
     async def reseat(self, arm: str, dx_mm: float = 0.0, dy_mm: float = 0.0, lift_mm: float = 1.5) -> dict:
         """Scrub for a better contact: lift a little along the probe axis, shift in the board plane (fixture mm
@@ -355,7 +369,7 @@ class Skills:
                 _, R = ak.fk(q)
             await self._hold_force(arm, R[:, 2])
         await asyncio.sleep(0.15)
-        res = {"ok": True, "arm": arm, "touched": guard.triggered_at is not None, "probe": self.sim.probe_state(arm)}
+        res = {"ok": True, "arm": arm, "touched": self._touched(guard), "probe": self.sim.probe_state(arm)}
         if self.sim.mode == "sim":
             res["sim_truth"] = self.sim.tip_contacts()[arm]
         return res

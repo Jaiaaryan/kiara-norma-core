@@ -423,8 +423,7 @@ class Simulator:
             if mode == "real":
                 if self.estop or any(c.traj is not None for c in self.ctrl.values()):
                     raise RuntimeError("release the E-stop and wait for motion to stop before connecting the real bench")
-                from .hardware import HardwareBridge
-                self.hw = HardwareBridge(self.cfg)
+                self.hw = self._make_bridge()
                 positions = self.hw.connect()
                 for arm, q in positions.items():
                     c = self.ctrl[arm]
@@ -433,11 +432,78 @@ class Simulator:
                     self.data.qvel[c.dadr] = 0
                     self.data.ctrl[c.act] = q
                 mujoco.mj_forward(self.model, self.data)
+                twin_only = [a for a in self.ctrl if a not in positions]
+                if twin_only:
+                    self.log("warn", f"real mode: {', '.join(twin_only)} not connected (no hardware.bus) - twin only")
             elif self.hw is not None:
                 self.mode = "sim"
                 self.hw.disconnect()
             self.mode = mode
             self.log("mode", f"mode -> {mode}")
+
+    def _make_bridge(self):
+        """real.driver: station (NormaCore Station, calibrated in its web UI; default) | feetech (direct serial)."""
+        driver = (self.cfg.get("real") or {}).get("driver", "station")
+        if driver == "feetech":
+            from .hardware import HardwareBridge
+            return HardwareBridge(self.cfg)
+        from .station import StationBridge
+        limits = {a: (self.planning.arms[a].lo, self.planning.arms[a].hi) for a in self.ctrl}
+        return StationBridge(self.cfg, limits)
+
+    def driven(self, arm: str) -> bool:
+        """The arm is a physical arm in real mode (vs twin-only)."""
+        return self.mode == "real" and self.hw is not None and arm in getattr(self.hw, "links", {arm: None})
+
+    def arm_live(self, arm: str) -> bool:
+        """Commands reach this arm: sim mode, a twin-only arm, or a real arm with torque on."""
+        if not self.driven(arm):
+            return True
+        return getattr(self.hw, "torque_on", lambda a: True)(arm)
+
+    def set_torque(self, arm: str, enabled: bool):
+        """Real arm torque. Off: the arm goes limp (hand-guiding) and the twin follows the measured joints."""
+        if not self.driven(arm) or not hasattr(self.hw, "set_torque"):
+            raise RuntimeError(f"{arm}: not a connected Station arm")
+        self.halt(arm)
+        self.hw.set_torque(arm, enabled)
+        meas = self.hw.measured().get(arm)
+        if meas is not None:
+            with self.lock:
+                self.ctrl[arm].hold = np.asarray(meas)
+        self.log("hardware", f"{arm}: torque {'on' if enabled else 'OFF (limp, twin follows the arm)'}")
+
+    def sync_from_real(self, arm: str | None = None):
+        """Twin hold = measured joints (after the real arm was moved by hand or stopped short)."""
+        meas = self.hw.measured() if self.mode == "real" and self.hw is not None and hasattr(self.hw, "measured") else {}
+        with self.lock:
+            for a, q in meas.items():
+                if (arm is None or a == arm) and self.ctrl[a].traj is None:
+                    self.ctrl[a].hold = np.asarray(q)
+        return list(meas)
+
+    def apply_arm_calibration(self):
+        """Re-read the taught arm poses (sim/config/armcal_<bench>.json) and rebuild the scene; joints stay put."""
+        fresh = load_bench(self.cfg["bench"]["id"])
+        with self.lock:
+            if any(c.traj is not None for c in self.ctrl.values()):
+                raise RuntimeError("wait for motion to stop")
+            qs = {a: c.command().copy() for a, c in self.ctrl.items()}
+            self.cfg = {**self.cfg, "arms": fresh["arms"]}
+            self.load()
+            for a, q in qs.items():
+                c = self.ctrl[a]
+                c.hold = q
+                self.data.qpos[c.qadr] = q
+                self.data.qvel[c.dadr] = 0
+                self.data.ctrl[c.act] = q
+            mujoco.mj_forward(self.model, self.data)
+        for a in fresh["arms"]:
+            link = getattr(self.hw, "links", {}).get(a["name"]) if self.hw is not None else None
+            if link is not None:
+                link.yaw_scale = float(a.get("yaw_scale", 1.0))
+        self.sync_from_real()
+        self.log("scene", "arm base poses updated from the taught calibration")
 
     def _hw_sync(self):
         now = time.perf_counter()
@@ -445,7 +511,23 @@ class Simulator:
             return
         self._hw_last = now
         try:
-            self.hw.send({a: self.arm_q(a) for a in self.ctrl})
+            hw = self.hw
+            fault = getattr(hw, "fault", None)
+            if fault and fault != getattr(self, "_hw_fault_seen", None):
+                self._hw_fault_seen = fault
+                if any(c.traj is not None for c in self.ctrl.values()):
+                    self.halt()
+                self.log("error", f"hardware: {fault} - motion halted")
+            elif not fault:
+                self._hw_fault_seen = None
+            if hasattr(hw, "measured"):
+                meas = hw.measured()
+                with self.lock:
+                    for a, q in meas.items():   # limp arm (hand-guided): the twin follows it
+                        c = self.ctrl[a]
+                        if not hw.torque_on(a) and c.traj is None:
+                            c.hold = np.asarray(q)
+            hw.send({a: self.arm_q(a) for a in self.ctrl if self.arm_live(a)})
         except Exception as e:  # noqa: BLE001 - keep the loop alive
             self.log("error", f"hardware: {e}")
 

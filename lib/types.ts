@@ -286,7 +286,34 @@ export interface SimState {
   keepout: { center: Vec3; size: Vec3; yaw_deg: number } | null;
   scene_version: number;
   events: { t: number; kind: string; msg: string }[];
-  hardware: { connected: boolean; arms: string[]; error: string | null } | null;
+  hardware: HardwareStatus | null;
+}
+
+/** Real-mode bridge (sim/benchsim/station.py: NormaCore Station; hardware.py: direct Feetech). arms = driven arms. */
+export interface HardwareStatus {
+  connected: boolean;
+  arms: string[];
+  error: string | null;
+  driver?: "station" | "feetech";
+  url?: string;
+  fault?: string | null;
+  frame_age_ms?: number | null;
+  speed?: number;
+  accel?: number;
+  buses?: StationBus[];
+  arm_state?: Record<string, { bus: string; torque: boolean; yaw_scale: number; q: number[] | null; lag_deg: number | null }>;
+}
+
+export interface StationBus {
+  serial: string;
+  role: "follower" | "leader";
+  voltage: number;
+  arm?: string | null;
+  calibrated?: boolean;
+  torque: boolean;
+  motors: number;
+  errors?: string[];
+  problem?: string | null;
 }
 
 export type ArmName = "follower" | "leader";

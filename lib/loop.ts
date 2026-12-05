@@ -102,7 +102,7 @@ export function loopBlocker(b = useBench.getState(), cams = useSettings.getState
     return "Wait for the current bench operation to finish.";
   if (b.scene.board.id !== "automation_hat") return "Select the Automation HAT board in Settings.";
   if (b.state.mode === "real") {
-    if (!b.state.hardware?.connected || b.scene.arms.some((arm) => !b.state?.hardware?.arms.includes(arm.name))) return "Connect and calibrate both physical ElRobots.";
+    if (!b.state.hardware?.connected || !b.state.hardware.arms.length) return "Connect the physical ElRobots (Settings -> Real robot).";
     if (!b.aiConfigured) return "Configure OpenAI for physical camera readings and repairs.";
     if (!cams.overview.enabled || !cams.overview.deviceId) return "Assign the overview USB camera in Settings.";
     if ((!b.scene.instruments?.dmm?.scpi || !useSettings.getState().useInstrumentApi) && (!cams.dmm.enabled || !cams.dmm.deviceId)) return "Assign the multimeter USB camera in Settings.";

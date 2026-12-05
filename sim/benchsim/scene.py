@@ -63,8 +63,9 @@ def list_benches() -> list[dict]:
 def load_bench(bench_id: str) -> dict:
     for b in list_benches():
         if b["id"] == bench_id:
+            from .armcal import apply_armcal         # taught real-arm base poses, if any
             from .topcam import apply_calibration   # measured desk layout + real top-camera pose, if calibrated
-            return apply_calibration(load_config(CONFIG_DIR / b["file"]))
+            return apply_armcal(apply_calibration(load_config(CONFIG_DIR / b["file"])))
     raise FileNotFoundError(f"unknown bench '{bench_id}' (have {[b['id'] for b in list_benches()]})")
 
 

@@ -63,14 +63,14 @@ arms:               # both clamped to the back edge of the base board, facing th
     color: "#18181a"
     tool: probe_black
     home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
-    hardware: {port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
+    hardware: {bus: "5B3E090139", port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus = NormaCore Station bus serial (robot/: kiara follower)
   - name: leader
     base: [-0.16, 0.10, 0.016]
     yaw_deg: -133
     color: "#18181a"
     tool: probe_red
     home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
-    hardware: {port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}
+    hardware: {bus: null, port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus: its Station serial once it is wired (null = twin only)
 
 gripper:
   # Printed multimeter-probe holder (public/models/elrobot/Multimeter_Holder.stl, from print/multimeterholder.stl on
@@ -158,6 +158,15 @@ cameras:
 obstacles:
   - {name: camera_pole, kind: camera_pole, pos: [0.0, -0.315], yaw_deg: 0, size: [0.035, 0.035, 0.52]}
   - {name: camera_pole_base, kind: plate, pos: [0.0, -0.305], yaw_deg: 0, size: [0.12, 0.08, 0.006], color: "#111111"}
+
+real:               # real mode (Bottom bar: sim | real). robot/ has the Station setup + calibration how-to.
+  driver: station            # station: NormaCore Station (servo calibration in its web UI :8889) | feetech: direct
+                             # serial + sim/config/calibration.yaml (untested fallback)
+  station_url: ws://127.0.0.1:8889/api   # env STATION_URL overrides (docker: ws://host.docker.internal:8889/api)
+  speed: 1200                # servo goal speed (steps/s) / accel while streaming; capped at 1200 / 60 (robot/AGENTS.md)
+  accel: 60
+  rate_hz: 30                # joint goals streamed to Station
+  vmax_scale: 0.5            # trajectories run at this fraction of motion.vmax/amax/jmax on the real arms
 
 motion:
   vmax: [1.4, 1.4, 1.6, 1.8, 2.2, 2.2, 2.6]

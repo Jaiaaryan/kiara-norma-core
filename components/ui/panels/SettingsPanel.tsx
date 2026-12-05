@@ -9,6 +9,7 @@ import { useBench, useSettings } from "@/lib/store";
 import type { CameraRole } from "@/lib/types";
 import { BenchPage } from "../BenchPage";
 import { Btn, Group, Row, Section, Segmented } from "../kit";
+import { ArmTeach, RealRobot } from "./RobotSetup";
 
 const ROLE_INFO: Record<CameraRole, string> = {
   overview: "sees the markers and the board · ArUco fixture + PCB localisation",
@@ -368,6 +369,8 @@ const SECTIONS = [
   ["instruments", "Instruments", InstrumentsCfg],
   ["ai", "AI", AiCfg],
   ["display", "Display", Display],
+  ["robot", "Real robot", RealRobot],
+  ["armteach", "Arm position", ArmTeach],
   ["hardware", "Robot hardware", Hardware],
 ] as const;
 
