@@ -9,6 +9,7 @@ from pathlib import Path
 import anyio
 import cv2
 import httpx
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 
@@ -19,7 +20,8 @@ from kiara.detection.dark_objects import draw
 from kiara.mapping.table_homography import TableMapping
 from kiara.camcal import intrinsics
 from kiara.markers import teach
-from kiara.markers.grid import Grid, draw as draw_grid, draw_targets, world_view
+from kiara.config.settings import DATA_DIR
+from kiara.markers.grid import Grid, WorldView, draw as draw_grid, draw_targets, world_view
 from kiara.toolcalls.recorder import RECORDER
 
 STATIC = Path(__file__).parent / "static"
@@ -38,8 +40,29 @@ _world: dict = {"box": None, "size": None, "view": None}
 
 
 # The teach tab works from marker positions found once, with a clear view of the table: while the arm and a hand
-# reach over the markers, live detection loses some of them and the overlay would jump about.
-_locked: dict = {"view": None}
+# reach over the markers, live detection loses some of them and the overlay would jump about. Any world frame that
+# shows every marker stores them when nothing is stored yet; the file keeps them across a restart of this server.
+LOCK_FILE = DATA_DIR / "world_lock.json"
+_locked: dict = {"view": None, "loaded": False}
+
+
+def _lock_get() -> WorldView | None:
+    if not _locked["loaded"]:
+        _locked["loaded"] = True
+        if LOCK_FILE.exists():
+            d = json.loads(LOCK_FILE.read_text())
+            _locked["view"] = WorldView(np.array(d["H"]), np.array(d["poly"]), tuple(d["box"]), d["markers"])
+    return _locked["view"]
+
+
+def _lock_set(view: WorldView | None) -> None:
+    _locked.update(view=view, loaded=True)
+    if view is None:
+        LOCK_FILE.unlink(missing_ok=True)
+    else:
+        LOCK_FILE.parent.mkdir(exist_ok=True)
+        LOCK_FILE.write_text(json.dumps({"H": view.H.tolist(), "poly": view.poly.tolist(), "box": list(view.box),
+                                         "markers": view.markers}))
 
 
 def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target: str = "", lock: bool = False) -> bytes:
@@ -48,10 +71,10 @@ def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target:
     view = world_view(img, table) if table else None
     if role == "world":
         _world["live_markers"] = view.markers if view else []
+        if _lock_get() is None and view and len(view.markers) == len(table.markers):
+            _lock_set(view)
         if lock:
-            if _locked["view"] is None and view and len(view.markers) == len(table.markers):
-                _locked["view"] = view
-            view = _locked["view"] or view
+            view = _lock_get() or view
     out = img
     if chess:
         out = intrinsics.draw_preview(out, role)
@@ -131,21 +154,22 @@ def _run(fn, *args):
 def teach_status() -> dict:
     out = teach.status()
     out["markers_in_view"] = _world.get("live_markers", [])
-    out["locked"] = _locked["view"] is not None
+    out["locked"] = _lock_get() is not None
+    out["ui_version"] = (STATIC / "index.html").stat().st_mtime_ns
     return out
 
 
 @router.post("/ui/teach/relock")
 def teach_relock() -> dict:
     """Forget the stored marker positions; the next world frame that shows every marker stores them again."""
-    _locked["view"] = None
+    _lock_set(None)
     return {"locked": False}
 
 
 @router.post("/ui/teach/grid")
 def teach_grid(reset: int = 0) -> dict:
     r = _run(teach.measure_grid, bool(reset))
-    _locked["view"] = None
+    _lock_set(None)
     return r
 
 

@@ -6,3 +6,4 @@ station_data/
 __pycache__/
 logs/
 data/calib/*/*.jpg
+data/world_lock.json

@@ -246,6 +246,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => setTab(b.
 window.addEventListener('hashchange', () => setTab(location.hash.slice(1)));
 setTab(location.hash.slice(1));
 
+let uiVersion = null;  // the page reloads itself when the server has a newer copy of it
 let armOk = false;   // the arm reports a pose, so a touch can be recorded
 let sel = null;      // touch target shown with the red cross-hair
 let picked = false;  // true when the user chose it by hand; otherwise it follows the next open target
@@ -310,6 +311,7 @@ async function pollTeach() {
     const ids = Object.keys(t.markers);
     $('gridinfo').textContent = `Grid from markers ${ids.join(', ')}. In view now: ${t.markers_in_view.join(', ') || 'none'}. `
       + 'Measure again only if a marker was moved.';
+    if (t.ui_version) { if (uiVersion && uiVersion !== t.ui_version) location.reload(); uiVersion = t.ui_version; }
     if (!t.targets) {  // this page is newer than the running server
       $('tname').textContent = 'The server is running older code: run bash scripts/run-mcp.sh again, then reload this page';
       return;

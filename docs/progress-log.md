@@ -34,3 +34,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T11:37Z | P3 | UI says so when the running server is older than the page | | | (this commit) |
 | 2026-12-05T11:41Z | P3 | Teach tab: record is disabled with the reason shown when the arm gives no pose; messages stay in view | | | (this commit) |
 | 2026-12-05T11:46Z | P3 | Teach tab: marker positions are fixed once from a clear view instead of re-detected every frame (no overlay jitter while the arm covers markers); Re-detect button | | | (this commit) |
+| 2026-12-05T11:49Z | P3 | Fixed marker positions are stored opportunistically from any clear world frame and kept across restarts; page reloads itself when the server has a newer copy | | | (this commit) |
