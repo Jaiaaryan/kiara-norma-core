@@ -38,7 +38,7 @@ export function ViewBar() {
       ))}
       {hasRealCam && (
         <>
-          <span className="t-group m-0 px-3 border-l" style={{ borderColor: "var(--line)" }} title="Overview camera source: rendered twin, or the real top camera (its frames feed vision and move the twin's board)">
+          <span className="t-group m-0 px-3 border-l" style={{ borderColor: "var(--line)" }} title="Top camera source: rendered twin, or the real top camera (its frames feed vision and move the twin's board)">
             Cam
           </span>
           {(["twin", "real"] as const).map((k) => (

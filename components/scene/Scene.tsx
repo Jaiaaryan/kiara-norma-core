@@ -17,7 +17,7 @@ import { Cables } from "./Cables";
 import { CameraRigs } from "./CameraRigs";
 import { Instruments } from "./Instruments";
 import { Overlays } from "./Overlays";
-import { Robots } from "./Robots";
+import { RobotGhosts, Robots } from "./Robots";
 import { TcpDrag } from "./TcpDrag";
 import { Venue } from "./venue/Venue";
 
@@ -152,6 +152,7 @@ export default function Scene({ paused = false }: { paused?: boolean }) {
               <Instruments scene={scene} />
               <BoardOnFixture scene={scene} />
               <Robots scene={scene} />
+              <RobotGhosts scene={scene} />
               <Cables scene={scene} />
               <Overlays scene={scene} />
               <TcpDrag scene={scene} />

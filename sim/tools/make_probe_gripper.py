@@ -10,7 +10,6 @@ Design (gripper-base frame "GB": +y = along the jaws / probe axis, jaws close al
   probing force goes straight into the jaws (form fit, not friction). A key rib between the jaw faces
   stops it from rotating. Inside: the probe in a sliding collet on a spring (4 mm compliance, ~0.6 N
   preload, ~0.25 N/mm) with a magnet + hall sensor = contact switch. Cable leaves sideways (-z).
-- Probe_Carrier_Cam: same carrier + bracket for the follower's wrist camera (above the probe, +z).
 - Probe_Slider: split collet that clamps the needle test probe and slides in the carrier bore.
 Jaws are exported in the original ElRobot CAD frame (same frame as Gripper_Jaw_0x_v1_1.stl).
 """
@@ -147,7 +146,7 @@ def jaw(stock: m3.Manifold, side: int) -> m3.Manifold:
     return keep + body
 
 
-def carrier(camera: bool) -> m3.Manifold:
+def carrier() -> m3.Manifold:
     R = D_CARRIER / 2
     y_sleeve0 = Y_ROOT + 2.0
     sleeve = cyl_y(R, y_sleeve0, Y_TIP)
@@ -156,17 +155,9 @@ def carrier(camera: bool) -> m3.Manifold:
     # anti-rotation key: rib on +z that runs between the two jaw faces (gap 2*FACE = 8 mm)
     key = box(AXIS_X - 1.6, AXIS_X + 1.6, y_sleeve0, Y_TIP, R - 1.0, R + 3.0)
     part = sleeve + collar + nose + key
-    # rear cable exit boss on -z (the lead leaves sideways, away from the camera)
+    # rear cable exit boss on -z (the lead leaves sideways)
     boss = box(AXIS_X - 5, AXIS_X + 5, y_sleeve0, y_sleeve0 + 12, -R - 5, 0)
     part = part + boss
-    if camera:
-        # wrist-camera bracket: post on the collar + plate at z = 40 (camera sits on top)
-        post = box(AXIS_X - 3.5, AXIS_X + 3.5, Y_TIP - 6, Y_TIP + COLLAR_L, R, 40.0)
-        plate = box(AXIS_X - 14, AXIS_X + 14, Y_TIP - 14, Y_TIP + 10, 38.0, 41.5)
-        rib = prism_y([(AXIS_X - 1.5, R), (AXIS_X + 1.5, R), (AXIS_X + 1.5, 38), (AXIS_X - 1.5, 38)], Y_TIP - 14, Y_TIP - 6)
-        part = part + post + plate + rib
-        # 1/4"-20 camera screw hole
-        part = part - m3.Manifold.cylinder(10, 3.3, 3.3, 32).translate([AXIS_X, Y_TIP - 2, 34])
     # bore for the sliding collet (through), spring seat at the rear, cable slot (-z) long enough for 4 mm travel
     part = part - cyl_y(BORE / 2, y_sleeve0 + 4.0, Y_TIP + COLLAR_L + 7)
     part = part - cyl_y(4.5, y_sleeve0 - 1, y_sleeve0 + 4.5)              # spring centring pocket
@@ -198,8 +189,7 @@ def main():
         part_gb = jaw(stock_gb, side)
         # back to the stock CAD frame -> drop-in replacement for the jaw STL
         write_stl(affine(part_gb, A.T, -A.T @ c), out / f"{new}.stl")
-    write_stl(carrier(camera=False), out / "Probe_Carrier.stl")
-    write_stl(carrier(camera=True), out / "Probe_Carrier_Cam.stl")
+    write_stl(carrier(), out / "Probe_Carrier.stl")
     write_stl(slider(), out / "Probe_Slider.stl")
 
 

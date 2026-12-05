@@ -10,6 +10,7 @@ Collision bitmasks:
 from __future__ import annotations
 
 import copy
+import json
 import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -38,7 +39,7 @@ ARM_JOINTS = [f"rev_motor_0{i}" for i in range(1, 8)]
 GRIPPER_JOINTS = {"rev_motor_08", "rev_motor_08_1", "rev_motor_08_2"}
 GRIPPER_BODY = "Gripper_Base_v1_1"
 JAWS = {"Gripper_Jaw_01_v1_1": "Probe_Jaw_01", "Gripper_Jaw_02_v1_1": "Probe_Jaw_02"}   # stock -> printed V-jaws
-CARRIERS = ["Probe_Carrier", "Probe_Carrier_Cam"]
+CARRIERS = ["Probe_Carrier"]
 PRINT_RGBA = "0.96 0.77 0.09 1"   # yellow PETG carriers
 JAW_RGBA = "0.17 0.17 0.18 1"     # black PETG jaws
 
@@ -52,7 +53,6 @@ def load_config(path: Path = CONFIG) -> dict:
         # A shared model must still connect to the active bench's own physical devices.
         hardware = cfg.get("arm_hardware", {})
         cfg["arms"] = [{**arm, "hardware": hardware.get(arm["name"], {})} for arm in rig["arms"]]
-        cfg["cameras"]["gripper"] = rig["cameras"]["gripper"]
     cfg.setdefault("bench", {"id": DEFAULT_BENCH, "name": "Lab bench", "description": ""})
     return cfg
 
@@ -73,8 +73,20 @@ def load_bench(bench_id: str) -> dict:
         if b["id"] == bench_id:
             from .armcal import apply_armcal         # taught real-arm base poses, if any
             from .topcam import apply_calibration   # measured desk layout + real top-camera pose, if calibrated
-            return apply_armcal(apply_calibration(load_config(CONFIG_DIR / b["file"])))
+            return apply_holder(apply_armcal(apply_calibration(load_config(CONFIG_DIR / b["file"]))))
     raise FileNotFoundError(f"unknown bench '{bench_id}' (have {[b['id'] for b in list_benches()]})")
+
+
+def holder_path(bench_id: str) -> Path:
+    return CONFIG_DIR / f"holder_{bench_id}.json"
+
+
+def apply_holder(cfg: dict) -> dict:
+    """Probe-holder mount offset saved in Settings (sim/config/holder_<bench>.json) overrides gripper.mount_offset_deg."""
+    p = holder_path(cfg["bench"]["id"])
+    if p.exists():
+        cfg["gripper"] = {**cfg["gripper"], **{k: v for k, v in json.loads(p.read_text()).items() if k == "mount_offset_deg"}}
+    return cfg
 
 
 def f(v) -> str:
@@ -188,7 +200,7 @@ def _add_tool(gb: ET.Element, prefix: str, tool: dict, grip: dict):
     comp = grip["compliance"]
     stock = grip.get("style") == "stock"
     if not stock:
-        # printed carrier: mesh for the looks, primitives for collision (a convex hull of the camera bracket would be huge)
+        # printed carrier: mesh for the looks, primitives for collision
         ET.SubElement(gb, "geom", name=f"{prefix}tool_carrier", type="mesh", mesh=tool["carrier"], rgba=PRINT_RGBA,
                       group="1", **NOCOL)
         r = grip["carrier_d"] / 2
@@ -197,11 +209,6 @@ def _add_tool(gb: ET.Element, prefix: str, tool: dict, grip: dict):
                           fromto=f([x, y0, 0, x, y1, 0]), group="3", rgba="1 1 0 0.3", **ARM)
         ET.SubElement(gb, "geom", name=f"{prefix}col_cable_boss", type="box", size="0.005 0.006 0.006",
                       pos=f([x, 0.066, -0.010]), group="3", rgba="1 1 0 0.3", **ARM)
-    if "Cam" in (tool.get("carrier") or "") or tool.get("camera"):   # bracket + webcam body on top
-        ET.SubElement(gb, "geom", name=f"{prefix}col_cam_post", type="box", size="0.0035 0.006 0.016",
-                      pos=f([x, 0.099, 0.024]), group="3", rgba="1 1 0 0.3", **ARM)
-        ET.SubElement(gb, "geom", name=f"{prefix}col_cam", type="box", size="0.016 0.014 0.011",
-                      pos=f([x, 0.099, 0.051]), group="3", rgba="1 1 0 0.3", **ARM)
     # probe in its sprung collet: slides back (-y) into the carrier when the tip touches something
     k = comp["rate_n_per_mm"] * 1000.0
     pb = ET.SubElement(gb, "body", name=f"{prefix}probe", pos=f([x, 0, 0]), gravcomp="1")
@@ -237,7 +244,7 @@ def _add_tool(gb: ET.Element, prefix: str, tool: dict, grip: dict):
     # TCP = unloaded needle tip, rigid on the gripper (planning never moves the spring)
     ET.SubElement(gb, "site", name=f"{prefix}tcp", pos=f([x, tip, 0]), quat="0.7071068 -0.7071068 0 0",
                   size="0.002", rgba="0 1 0 0.6", group="4")
-    # lead leaves the carrier sideways (-z), away from the wrist camera
+    # lead leaves the carrier sideways (-z)
     ET.SubElement(gb, "site", name=f"{prefix}cable_anchor",
                   pos=f([x, grip.get("handle_y0", 0.064) - 0.004, -0.004] if stock else [x, 0.066, -0.0135]), size="0.002", group="4")
 
@@ -249,7 +256,7 @@ def _holder_frame(grip: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
     a /= np.linalg.norm(a)
     hy = np.array([0.0, 0.0, 1.0]) - a[2] * a               # STL +y -> gripper +z (needle tilts to -z)
     hy /= np.linalg.norm(hy)
-    r = math.radians(grip.get("roll_deg", 0.0))
+    r = math.radians(grip.get("roll_deg", 0.0) + grip.get("mount_offset_deg", 0.0))
     hz = np.cross(a, hy)
     hy, hz = math.cos(r) * hy + math.sin(r) * hz, -math.sin(r) * hy + math.cos(r) * hz
     R = np.column_stack([a, hy, hz])
@@ -265,7 +272,7 @@ def _holder_frame(grip: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
 def _add_holder(gb: ET.Element, prefix: str, tool: dict, grip: dict):
     """Printed multimeter-probe holder bolted on the motor-7 horn, probe snapped into its C-clip.
     Strips the stock gripper (base, motor 8, gear, jaws) from the gripper body; the body keeps its name so the
-    kinematics / camera mounts still find it."""
+    kinematics still finds it."""
     for c in list(gb):
         if c.tag in ("geom", "frame", "body", "inertial"):
             gb.remove(c)
@@ -369,10 +376,9 @@ def _environment(wb: ET.Element, cfg: dict, meta: dict):
         body = ET.SubElement(wb, "body", name=f"inst_{name}", pos=f([ins_cfg["pos"][0], ins_cfg["pos"][1], z0]),
                              quat=f(yaw_quat(ins_cfg["yaw_deg"])))
         tilt = math.radians(ins_cfg.get("tilt_deg", 0))
-        if tilt > 0.3:   # leaning back on a kickstand: box that encloses the tilted body
-            dy, hz = d * math.cos(tilt) + h * math.sin(tilt), h * math.cos(tilt) + d * math.sin(tilt)
-            y0 = d / 2 - d * math.cos(tilt)
-            _box(body, f"inst_{name}_box", [0, y0 + dy / 2, hz / 2], [w / 2, dy / 2, hz / 2])
+        if tilt > 0.3:   # leaning back on a kickstand: the tilted body itself (an enclosing AABB walls off the arms)
+            _box(body, f"inst_{name}_box", _tilted(d, ins_cfg["tilt_deg"], 0, 0, h / 2), [w / 2, d / 2, h / 2],
+                 quat=[math.cos(tilt / 2), -math.sin(tilt / 2), 0, 0])
         else:
             _box(body, f"inst_{name}_box", [0, 0, h / 2], [w / 2, d / 2, h / 2])
         jacks = {}

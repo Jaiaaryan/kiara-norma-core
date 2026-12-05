@@ -42,7 +42,6 @@ export interface CableMeta {
 export interface ToolCfg {
   role: "signal" | "reference";
   carrier: string | null; // printed carrier mesh, if the tool uses one
-  camera?: boolean; // wrist camera on this arm (the printed "Cam" carrier implies it)
   handle_color: string;
 }
 
@@ -85,10 +84,9 @@ export interface InstrumentMeta {
 
 export interface CameraMeta {
   label: string;
-  pos?: Vec3;
-  look_at?: Vec3;
-  up?: Vec3;
-  mount?: { arm: string; body: string; pos: Vec3; look_at: Vec3; up: Vec3 };
+  pos: Vec3;
+  look_at: Vec3;
+  up: Vec3;
   fovy_deg: number;
   resolution: Vec2;
   real?: { url: string; hz?: number; search_mm?: number[] }; // real camera served by the sim server (/api/topcam/*)
@@ -287,6 +285,8 @@ export interface SimState {
   scene_version: number;
   events: { t: number; kind: string; msg: string }[];
   hardware: HardwareStatus | null;
+  /** Per arm: body poses at the end of the motion it is running (drawn as a shadow). */
+  ghost?: Record<string, { bodies: number[]; xpos: Vec3[]; xquat: [number, number, number, number][] }>;
 }
 
 /** Real-mode bridge (sim/benchsim/station.py: NormaCore Station; hardware.py: direct Feetech). arms = driven arms. */
@@ -318,4 +318,5 @@ export interface StationBus {
 }
 
 export type ArmName = "follower" | "leader";
-export type CameraRole = "overview" | "gripper" | "scope" | "dmm";
+/** Only one camera: the top (overview) camera. Twin: rendered; real: the IP webcam above the desk (or a USB cam). */
+export type CameraRole = "overview";

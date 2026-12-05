@@ -35,9 +35,15 @@ def cal_path(bench_id: str) -> Path:
 def apply_armcal(cfg: dict) -> dict:
     """bench config + sim/config/armcal_<bench>.json -> taught arm base poses and base yaw scales."""
     p = cal_path(cfg.get("bench", {}).get("id", ""))
-    if not p.exists():
-        return cfg
-    cal = json.loads(p.read_text())
+    if (cfg.get("real") or {}).get("driver") == "pinpipe":   # the pin pipeline's own per-arm calibration wins
+        from .pinpipe_bridge import twin_bases  # noqa: PLC0415
+        cal = {n: {**b, "source": f"pinpipe {b['robot']}"} for n, b in twin_bases(cfg).items()}
+        if cal:
+            p = None
+    if p is not None:
+        if not p.exists():
+            return cfg
+        cal = json.loads(p.read_text())
     arms = []
     for a in cfg["arms"]:
         c = cal.get(a["name"])

@@ -1,20 +1,14 @@
 "use client";
-// Camera hub: one API for the 4 camera roles. Sim mode renders virtual three.js cameras of the twin;
-// real mode grabs frames from USB webcams (getUserMedia, device per role from Settings).
+// Camera hub: the bench has one camera, the top (overview) camera. Sim mode renders it with three.js;
+// real mode grabs the IP webcam through the sim server (or a USB webcam assigned in Settings).
 import { SIM_URL } from "./sim";
 import { useBench, useSettings } from "./store";
 import type { CameraRole } from "./types";
 
-export const CAMERA_ROLES: CameraRole[] = ["overview", "gripper", "scope", "dmm"];
-
-export interface CamPose {
-  pos: [number, number, number]; // world (MuJoCo) metres
-  rot: number[]; // 3x3 row-major, columns = camera right / down / forward in world
-}
+export const CAMERA_ROLES: CameraRole[] = ["overview"];
 
 export interface VirtualCamApi {
   capture: (role: CameraRole, w: number, h: number) => Promise<string>;
-  pose: (role: CameraRole) => CamPose | null;
 }
 
 let virtualApi: VirtualCamApi | null = null;
@@ -68,7 +62,6 @@ export function stopUsb(role: CameraRole) {
   cur.stream.getTracks().forEach((t) => t.stop());
   usb.delete(role);
 }
-export const stopAllUsb = () => CAMERA_ROLES.forEach(stopUsb);
 export const usbVideo = (role: CameraRole) => usb.get(role)?.video ?? null;
 
 function grabVideo(video: HTMLVideoElement): string {
@@ -113,7 +106,7 @@ export function cameraFovy(role: CameraRole): number {
 }
 
 /** Grab one frame from a camera role -> JPEG data URL (+ fovy actually used). */
-export async function captureCamera(role: CameraRole): Promise<{ image: string; fovy: number; pose: CamPose | null }> {
+export async function captureCamera(role: CameraRole): Promise<{ image: string; fovy: number }> {
   const { state, scene } = useBench.getState();
   const mode = state?.mode ?? "sim";
   let image: string;
@@ -129,7 +122,5 @@ export async function captureCamera(role: CameraRole): Promise<{ image: string; 
     image = await virtualApi.capture(role, res[0], res[1]);
   }
   useBench.setState((s) => ({ lastCapture: { ...s.lastCapture, [role]: image } }));
-  return { image, fovy: cameraFovy(role), pose: virtualApi?.pose(role) ?? null };
+  return { image, fovy: cameraFovy(role) };
 }
-
-export const cameraPose = (role: CameraRole) => virtualApi?.pose(role) ?? null;

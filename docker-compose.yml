@@ -13,16 +13,18 @@ services:
       - ./sim/config:/app/sim/config
       - ./sim/boards:/app/sim/boards
       - ./sim/dut:/app/sim/dut            # the program that runs on the board under test (relay_blink.py)
+      - ./sim/pinpipe:/app/sim/pinpipe    # pin pipeline: per-arm calibration files written on this host
+      - ${HOME}/.config/relay-pi:/root/.config/relay-pi:ro   # Pi ssh password (dut.ssh.password_file, Vibe deploy)
+      - /dev:/dev                         # servo adapters for real.driver pinpipe (see device_cgroup_rules)
     environment:
       BENCH: ${BENCH:-hackathon}          # start bench profile: hackathon (real robot + WiFi top cam) | lab (switchable in the app)
       # Real mode: NormaCore Station on this host (./bench.sh starts it on the docker0 address, see bench.sh)
       STATION_URL: ${STATION_URL:-ws://host.docker.internal:8889/api}
     extra_hosts: ["host.docker.internal:host-gateway"]
     restart: unless-stopped
-    # Real mode: pass the Feetech USB servo adapters through (see the active bench profile's hardware ports)
-    # devices:
-    #   - /dev/ttyACM0:/dev/ttyACM0
-    #   - /dev/ttyACM1:/dev/ttyACM1
+    # Real mode, real.driver pinpipe: the sim opens the Feetech USB servo adapters itself (found by USB serial in
+    # /sys). /dev is mounted so adapters plugged in after start show up too; 166 = ttyACM, 188 = ttyUSB.
+    device_cgroup_rules: ["c 166:* rmw", "c 188:* rmw"]
 
   web:
     build: {context: ., dockerfile: docker/web.Dockerfile}

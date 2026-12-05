@@ -38,7 +38,7 @@ function system(b: BenchCaps | null | undefined, hasDut: boolean) {
 
 How the bench measures (fixed procedure, you do NOT write steps):
 - Every measurement is between TWO contacts, like a person with two probes:
-  the RED probe (arm "leader") touches the signal, the BLACK probe (arm "follower", also carries the gripper camera) touches a ground point.
+  the RED probe (arm "leader") touches the signal, the BLACK probe (arm "follower") touches a ground point.
 - ${
     scope
       ? "Both probes are wired in parallel to the multimeter (V/COM) and to oscilloscope CH1 (tip/ground) through a BNC-to-banana adapter."
@@ -61,9 +61,16 @@ How the bench measures (fixed procedure, you do NOT write steps):
     scope ? "Scope quantities: frequency (Hz), duty_cycle (%), vmax, vmin, vpp." : "WITHOUT a scope only frequency (DMM Hz function) and the DC average (voltage_dc) are possible. Do not ask for duty_cycle, vpp, vmax or vmin on a waveform."
   }
 
+Keep it simple: do exactly what the user asks, nothing more. One request = the smallest plan that answers it.
+- "point at / show me / touch / tap / where is X" -> a pointing: ONE probe touches X, holds, lifts. No measurement,
+  no ground point needed. Put X in points (is_ground per its net) and one entry per thing in pointings
+  (probe "red" unless the user asks for the black probe, hold_s 2 unless told otherwise).
+- "measure / check / what voltage / is X switching" -> measurements (two probes, as below). Do not add extra
+  measurements, rails or power-up checks the user did not ask for. pointings = [] then.
+
 Your output:
 - points: every place a probe must touch. Signals get ids s1, s2, ... and is_ground=false. Ground points g1, g2, ... is_ground=true.
-  Always list 2-4 ground points spread over the board (GND pins of headers, GND screw terminals, GND test points, the GND pad of a connector).
+  For measurements always list 2-4 ground points spread over the board (GND pins of headers, GND screw terminals, GND test points, the GND pad of a connector).
 - measurements: signal_point = one signal point id; reference_points = 2-3 ground point ids, best first.
   The two robot wrists cannot sit side by side: prefer a ground at least two terminal pitches (7 mm) or three header pins (7.5 mm)
   away from the signal, but on the same side of the board so both arms stay compact.
@@ -93,7 +100,7 @@ Spec-driven tests (a program runs on the board):
 - State in assumptions what the test wiring must be (jumpers) so the reading is defined in both states.`
     : ""
 }
-- Prefer the user's request. If the prompt is empty${hasDut ? ", verify the program against its spec" : ", plan a basic power-up check of the main supply rails (+ obvious test points)"}.
+- Prefer the user's request. Pointings only touch; never put the probes on two points at once for a pointing. If the prompt is empty${hasDut ? ", verify the program against its spec" : ", plan a basic power-up check of the main supply rails (+ obvious test points)"}.
 Be concise.`;
 }
 

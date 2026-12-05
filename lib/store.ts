@@ -115,7 +115,6 @@ interface SettingsStore {
   camPreviews: boolean;
   useInstrumentApi: boolean;
   aiReadInSim: boolean;
-  refinePins: boolean;
   simGroundTruth: boolean; // sim only: plan from the netlist + exact pin positions (tests the robot part without vision)
   realCameras: boolean; // real mode: use the top camera + AI vision (default off: plan + pins from the twin, no readings)
   instrumentSetup: "auto" | "operator"; // auto: API/SCPI sets DMM + scope per measurement; operator: dialog asks a person
@@ -128,7 +127,7 @@ const cam = (fovy: number, enabled = true): CameraSetting => ({ deviceId: "", wi
 export const useSettings = create<SettingsStore>()(
   persist(
     (set) => ({
-      cameras: { overview: { ...cam(40), width: 1920, height: 1080 }, gripper: cam(58), scope: cam(20), dmm: cam(16) },
+      cameras: { overview: { ...cam(40), width: 1920, height: 1080 } },
       quality: "medium",
       showCollision: false,
       showKeepout: false,
@@ -136,7 +135,6 @@ export const useSettings = create<SettingsStore>()(
       camPreviews: true,
       useInstrumentApi: true,
       aiReadInSim: true,
-      refinePins: true,
       instrumentSetup: "auto",
       simGroundTruth: false,
       realCameras: false,

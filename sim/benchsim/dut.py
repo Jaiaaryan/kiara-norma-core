@@ -183,6 +183,8 @@ class _Interp:
                 return env[e.id]
             if e.id in self.globals:
                 return self.globals[e.id]
+            if e.id == "__name__":
+                return "__main__"
             if e.id in ("True", "False", "None"):
                 return {"True": True, "False": False, "None": None}[e.id]
             raise DutError(f"line {e.lineno}: unknown name '{e.id}'")
@@ -455,32 +457,56 @@ class Dut:
         return res
 
 
+def check(code: str) -> dict:
+    """Vibe skill "check_program": interpret without running. ok + per-channel analysis, or the reason it is rejected."""
+    try:
+        return {"ok": True, "error": None, "analysis": Program(code).analysis()}
+    except DutError as e:
+        return {"ok": False, "error": str(e), "analysis": None}
+
+
 def read_pi_source(name: str, ssh: dict) -> str:
-    dest, path, port, opts = _pi_connection(name, ssh)
+    dest, path, port, opts, pre = _pi_connection(name, ssh)
     with tempfile.TemporaryDirectory() as directory:
         local = Path(directory) / "running.py"
-        subprocess.run(["scp", "-P", port, *opts, f"{dest}:{path}", str(local)], check=True,
+        subprocess.run([*pre, "scp", "-P", port, *opts, f"{dest}:{path}", str(local)], check=True,
                        timeout=20, capture_output=True)
         return local.read_text()
 
 
 def _ssh_deploy(code: str, name: str, ssh: dict):
-    """scp the file to the Pi and restart it. ssh: {host, user?, path?, restart?, port?} (key-based login)."""
-    dest, path, port, opts = _pi_connection(name, ssh)
-    restart = ssh.get("restart")
-    if not restart:
-        raise OSError("configure dut.ssh.restart to restart the relay program on the Pi")
+    """Vibe skill "deploy_pi": scp the file to the Pi, install it and restart the program.
+    ssh: {host, user?, port?, password_file?, path?, service?, restart?}. With `service` the file is installed with sudo
+    at `path` and the systemd unit is restarted + checked; otherwise `restart` is run as a shell command."""
+    dest, path, port, opts, pre = _pi_connection(name, ssh)
+    service, restart = ssh.get("service"), ssh.get("restart")
+    if not service and not restart:
+        raise OSError("configure dut.ssh.service (systemd unit) or dut.ssh.restart to restart the program on the Pi")
+    tmp_remote = f"/tmp/vibe_{Path(name).name}"
+    if service:   # keep the first original once, install, restart, and make sure it stays up
+        cmd = (f"sudo cp -n {path} {path}.orig 2>/dev/null; sudo install -m 644 {tmp_remote} {path} && "
+               f"sudo systemctl restart {service} && sleep 2 && systemctl is-active {service} "
+               f"|| (sudo journalctl -u {service} -n 8 --no-pager; exit 1)")
+    else:
+        cmd = f"cp {tmp_remote} {path} && {restart}"
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write(code)
         tmp = f.name
     try:
-        subprocess.run(["scp", "-P", port, *opts, tmp, f"{dest}:{path}"], check=True, timeout=20, capture_output=True)
-        subprocess.run(["ssh", "-p", port, *opts, dest, restart], check=True, timeout=20, capture_output=True)
+        subprocess.run([*pre, "scp", "-P", port, *opts, tmp, f"{dest}:{tmp_remote}"], check=True, timeout=20, capture_output=True)
+        r = subprocess.run([*pre, "ssh", "-p", port, *opts, dest, cmd], timeout=30, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise OSError(f"program did not start on the Pi: {(r.stdout + r.stderr).strip()[-600:]}")
     finally:
         Path(tmp).unlink(missing_ok=True)
 
 
 def _pi_connection(name: str, ssh: dict):
     dest = f"{ssh.get('user', 'pi')}@{ssh['host']}"
-    opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]
-    return dest, ssh.get("path", f"~/{name}"), str(ssh.get("port", 22)), opts
+    opts = ["-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"]
+    pw = ssh.get("password_file")
+    pw = Path(pw).expanduser() if pw else None
+    pre = ["sshpass", "-f", str(pw)] if pw and pw.is_file() else []
+    if not pre:
+        opts += ["-o", "BatchMode=yes"]   # key-based login
+    return dest, ssh.get("path", f"~/{name}"), str(ssh.get("port", 22)), opts, pre

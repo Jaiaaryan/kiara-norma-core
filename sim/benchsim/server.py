@@ -18,7 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from .dut import read_pi_source
+from .dut import check as check_program, read_pi_source
 from . import armcal as armcal_mod, instruments, topcam, vision
 from .boards import list_boards
 from .electrical import DMM_MODES
@@ -117,6 +117,16 @@ class DeployReq(BaseModel):
 
 def _dut_ssh() -> dict | None:
     return (sim.cfg.get("dut") or {}).get("ssh")
+
+
+class CheckReq(BaseModel):
+    code: str
+
+
+@app.post("/api/dut/check")
+def dut_check(req: CheckReq):
+    """Vibe: is the program acceptable (whitelist interpreter) and what does it switch? Nothing is run."""
+    return _jsonable(check_program(req.code))
 
 
 @app.get("/api/dut/repair-source")
@@ -362,6 +372,28 @@ class OverrideReq(BaseModel):
     value: float
 
 
+class HolderReq(BaseModel):
+    mount_offset_deg: float
+
+
+@app.get("/api/holder")
+def holder_get():
+    return {"mount_offset_deg": float(sim.cfg["gripper"].get("mount_offset_deg", 0.0)),
+            "roll_deg": float(sim.cfg["gripper"].get("roll_deg", 0.0))}
+
+
+@app.post("/api/holder")
+def holder_set(req: HolderReq):
+    """Probe-holder twist on the motor-7 horn (both arms); saved per bench, scene rebuilt."""
+    from .scene import holder_path
+    holder_path(sim.cfg["bench"]["id"]).write_text(json.dumps({"mount_offset_deg": req.mount_offset_deg}) + "\n")
+    try:
+        sim.apply_holder_offset()
+    except RuntimeError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, **holder_get()}
+
+
 @app.post("/api/override")
 def set_override(req: OverrideReq):
     sim.override = float(min(1.0, max(0.0, req.value)))
@@ -446,6 +478,8 @@ async def run_skill(name: str, req: SkillReq):
         raise HTTPException(400, f"bad args for {name}: {e}") from e
     finally:
         active_skills -= 1
+        if req.args.get("arm"):
+            sim.clear_ghost(req.args["arm"])   # the shadow shows the end of a running motion only
     return _jsonable(res)
 
 
@@ -642,32 +676,6 @@ async def locate_pcb(req: LocateReq):
     return {"ok": True, **res}
 
 
-class PoseRectReq(BaseModel):
-    image: str
-    fovy_deg: float
-    cam_pos: list[float]          # world metres
-    cam_rot: list[float]          # 3x3 row-major, columns = camera right / down / forward in world
-    center_mm: list[float]
-    size_mm: float = 30.0
-    px_per_mm: float = 20.0
-    height_mm: float = 0.0        # rectify at this height above the board top (feature height)
-
-
-@app.post("/api/vision/rectify_pose")
-async def rectify_pose(req: PoseRectReq):
-    fx = sim.cfg["fixture"]
-    a = -math.radians(fx["yaw_deg"])
-    Rz = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
-    p = np.array(req.cam_pos) - np.array([fx["pos"][0], fx["pos"][1], sim.meta["fixture"]["top_z"]])
-    cam_fx = Rz @ p * 1000
-    R = Rz @ np.array(req.cam_rot).reshape(3, 3)
-    plane = (sim.meta["board"]["top_z"] - sim.meta["fixture"]["top_z"]) * 1000 + req.height_mm
-    img = vision.decode_image(req.image)
-    res = await asyncio.to_thread(vision.rectify_with_pose, img, req.fovy_deg, cam_fx, R, plane,
-                                  tuple(req.center_mm), req.size_mm, req.px_per_mm)
-    return {"ok": True, **res}
-
-
 class CropReq(BaseModel):
     image_id: str
     center_mm: list[float]
@@ -768,7 +776,8 @@ async def topcam_calibrate():
     for _ in range(3):      # best of a few frames (a hand or a shadow can spoil one)
         img = await asyncio.to_thread(tracker.grab)
         try:
-            c = await asyncio.to_thread(topcam.calibrate, img, sim.meta["fixture"], 25.0, prev)
+            c = await asyncio.to_thread(topcam.calibrate, img, sim.meta["fixture"], 25.0, prev, False,
+                                        sim.cfg["cameras"]["overview"]["real"].get("height_mm"))
         except ValueError as e:
             err = str(e)
             continue

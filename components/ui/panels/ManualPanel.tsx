@@ -177,7 +177,6 @@ function ProbeHere({ arm }: { arm: ArmName }) {
               frame: "fixture",
               height_mm: KIND_HEIGHT_MM[kind],
               label: "manual",
-              lean: true, // leaves room for the other probe
             });
             useBench.getState().addLog(r.touched ? "ok" : "warn", `touched=${r.touched} ${r.sim_truth?.pad ? `on ${r.sim_truth.pad} (${r.sim_truth.net})` : ""}`);
             return r;
@@ -261,7 +260,6 @@ function InstrumentsBox() {
 function Snapshots() {
   const last = useBench((s) => s.lastCapture);
   const pcb = useBench((s) => s.pcb);
-  const sceneCams = useBench((s) => s.scene?.cameras);
   const [busy, setBusy] = useState(false);
   const snap = async (r: CameraRole) => {
     setBusy(true);
@@ -274,11 +272,9 @@ function Snapshots() {
         <Btn size="sm" variant="cta" disabled={busy} onClick={() => act("locate PCB", locatePcb)}>
           Locate PCB (ArUco)
         </Btn>
-        {(["overview", "gripper", "scope", "dmm"] as CameraRole[]).filter((r) => !sceneCams || r in sceneCams).map((r) => (
-          <Btn key={r} size="sm" disabled={busy} onClick={() => snap(r)}>
-            {r}
-          </Btn>
-        ))}
+        <Btn size="sm" disabled={busy} onClick={() => snap("overview")}>
+          Top cam
+        </Btn>
       </div>
       {pcb?.crop && (
         <>

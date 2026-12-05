@@ -4,26 +4,26 @@
 const SKILLS: { id: string; call: string; what: string; how: string[]; used: string }[] = [
   {
     id: "probe",
-    call: "probe(arm, x, y, height_mm, lean, away_from)",
+    call: "probe(arm, x, y, height_mm, away_from)",
     what: "Puts one probe needle on a point with a controlled force. This is the core skill: everything else positions the arms around it.",
     how: [
-      "Tries probe directions from vertical to 28° of tilt. A tilted needle leans away from its own base and, with away_from, away from the other probe, so two probes come in from opposite sides.",
+      "The needle stays inside a cone around straight down (motion.max_tilt_deg, 10° on the hackathon rig). Straight down first; then the IK may pick any axis inside the cone; last, a few fixed directions on the rim that lean away from the arm's own base and, with away_from, away from the other probe.",
       "Solves an approach pose 34 mm above the expected contact (22 mm keep-out for unknown parts + 12 mm clearance). The press depth also allows for the servos giving way under the 0.6 N probe force.",
-      "Guarded descent along the needle axis: 80 mm/s through free air, then 20 mm/s over the last 6 mm. The hall switch in the sprung collet trips at 0.6 mm compression. The move stops 0.5 mm later and the force is topped up if the arm relaxes.",
+      "Guarded descent along the needle axis: 80 mm/s through free air, then 20 mm/s over the last 6 mm. In the twin the probe slides in its holder and a switch trips at 0.6 mm; the move stops 0.5 mm later and the force is topped up if the arm relaxes. The real arms have no contact sensor yet: reaching the press depth counts as contact and the meter reading confirms it.",
       "If the other arm blocks every approach and is not holding a contact, it retracts, goes home and the probe is retried once.",
     ],
-    used: "Black probe on GND, red probe on the signal. probe_pad(arm, pad_id) is the same skill aimed by the board's ground truth (sim debugging).",
+    used: "Black probe on GND, red probe on the signal. Quick Test \"point at X\" (executor step point_at) is this skill with one probe, a 2 s hold and a retract, no reading. probe_pad(arm, pad_id) is the same skill aimed by the board's ground truth (sim debugging).",
   },
   {
     id: "check_pair",
     call: "check_pair(signal, references)",
-    what: "Planning only, no motion. Finds a GND point where both probes fit at the same time.",
+    what: "Planning only, no motion. Finds a GND point where both probes fit at the same time, and the order to put them down in.",
     how: [
-      "For each GND candidate, plans the black probe onto it with the red arm at home.",
-      "Then plans the red probe onto the signal around the black arm standing on its contact.",
-      "Returns the first GND where both plans succeed, plus the tilt of each probe and the reason each rejected candidate failed.",
+      "For each GND candidate, plans the black probe onto it with the red arm at home, then the red probe onto the signal around the black arm as it will stand (pressed down at the end of its descent).",
+      "If no GND works that way round, tries every candidate again with the red probe first and the black probe around it. One arm can block the other's approach in one order but not in the reverse.",
+      "Returns the first GND and order (reference_first or signal_first) where both plans succeed, plus the tilt of each probe and why each rejected candidate failed.",
     ],
-    used: "Before every measurement, so the black probe never lands where the red one can't follow. The clip shows the placement it plans.",
+    used: "Before every measurement, so the first probe never lands where the second can't follow. The executor follows the order it returns. The clip shows the placement it plans.",
   },
   {
     id: "reseat",
@@ -50,7 +50,7 @@ const SKILLS: { id: string; call: string; what: string; how: string[]; used: str
       "IK from the current pose, the same pose with the wrist rolled, and random restarts. Solutions that collide with the bench or the other arm are rejected.",
       "Then a collision-free joint path to the solution, as in home.",
     ],
-    used: "Parks the wrist camera above a target for the close-up that refines a located probe point.",
+    used: "Manual moves and the TCP drag handle in the twin.",
   },
   {
     id: "move_relative",
@@ -91,7 +91,7 @@ export function SkillsWiki() {
         The AI decides <em>what</em> to measure. Every motion is one of these atomic skills, served by the sim/robot server at{" "}
         <code>POST /api/skills/&lt;name&gt;</code>. Each skill plans on a collision model, times the motion (jerk-limited) and executes it.
         It then reports the result: contact, force, tilt, time. A measurement chains them: <code>check_pair</code> → black <code>probe</code> → red{" "}
-        <code>probe</code> → verify (<code>reseat</code>) → read → <code>retract</code>.
+        <code>probe</code> (red first when <code>check_pair</code> says so) → verify (<code>reseat</code>) → read → <code>retract</code>.
       </p>
       <div className="mt-4 space-y-6">
         {SKILLS.map((s) => (

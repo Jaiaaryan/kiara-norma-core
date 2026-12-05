@@ -82,6 +82,10 @@ DEFAULT_SPEED = 0.35  # rad/s (20 Grad/s) für den Motor mit dem weitesten Weg
 MAX_SPEED = 2.0       # rad/s; schneller lehnt move_joints ab
 # Rampe beim Anfahren und Bremsen, Einheit des Servos: 100 Schritte/s².
 ACCELERATION = 20
+JOG_ACCELERATION = 10
+JOG_SPEED_TICKS = 200
+JOG_TRIM_TICKS = 24
+JOG_TRIM_SPEED = 100
 
 # Ein Motor gilt als angekommen, wenn er so nah am Ziel steht (1,3 Grad).
 ARRIVAL_TICKS = 15
@@ -363,7 +367,12 @@ def _torque_is_on() -> bool:
     return all(bus.read(motor, ADDR_TORQUE_ENABLE, 1)[0] == 1 for motor in MOTOR_IDS)
 
 
-def move_joints(angles: list, speed: float | None = None) -> bool:
+def begin_jog() -> None:
+    """Clear the previous stop once, before planning a manual jog."""
+    _stop.clear()
+
+
+def move_joints(angles: list, speed: float | None = None, *, jog: bool = False, can_trim=None) -> bool:
     """Motoren 1 bis 7 auf die Winkel fahren (rad, Zählweise des URDF).
 
     Kehrt zurück, wenn der Arm am Ziel steht (True), oder nach einem Timeout
@@ -386,23 +395,56 @@ def move_joints(angles: list, speed: float | None = None) -> bool:
              for i, (motor, angle) in enumerate(zip(MOTOR_IDS, angles))}
 
     bus = _connection()
-    _stop.clear()
+    if not jog:
+        _stop.clear()
+    if _stop.is_set():
+        return False
     start = _read_ticks(for_motion=True)
     if not _torque_is_on():
+        if jog:
+            raise RuntimeError("Enable arm torque before jogging.")
         set_torque(True)
-    duration = max(abs(goals[m] - start[m]) for m in MOTOR_IDS) / (speed * TICKS_PER_RAD)
+    speed_ticks = min(speed * TICKS_PER_RAD, JOG_SPEED_TICKS) if jog else speed * TICKS_PER_RAD
+    travel = {m: abs(goals[m] - start[m]) for m in MOTOR_IDS}
+    largest = max(travel.values())
+    duration = largest / speed_ticks
+    try:
+        if not _write_goals(bus, goals, travel, duration, jog):
+            return False
+        jog_tolerance = max(NUDGE_TICKS, min(8, largest // 3)) if jog else None
+        return _wait_until_there(goals, timeout=1.5 * duration + 3.0,
+                                jog_tolerance=jog_tolerance, can_trim=can_trim)
+    except OSError:
+        if jog:
+            try:
+                _hold_position(bus, _read_ticks())
+            except OSError:
+                pass
+        raise
+
+
+def _write_goals(bus: _Bus, goals: dict, travel: dict, duration: float, jog: bool) -> bool:
+    largest = max(travel.values())
     for motor in MOTOR_IDS:
-        # Nie 0: Das hieße beim Servo "so schnell wie möglich".
-        motor_speed = MIN_MOTOR_SPEED
-        if duration > 0:
-            motor_speed = max(MIN_MOTOR_SPEED,
-                              math.ceil(abs(goals[motor] - start[motor]) / duration))
-        bus.write(motor, ADDR_ACCELERATION,
-                  struct.pack("<BHHH", ACCELERATION, goals[motor], 0, motor_speed))
-    return _wait_until_there(goals, timeout=1.5 * duration + 3.0)
+        if jog and _stop.is_set():
+            _hold_position(bus, _read_ticks())
+            return False
+        # Scale the jog ramps with joint travel so the joints follow the checked path together.
+        acceleration = ACCELERATION
+        if jog and largest:
+            acceleration = max(1, round(JOG_ACCELERATION * travel[motor] / largest))
+        motor_speed = max(MIN_MOTOR_SPEED, math.ceil(travel[motor] / duration)) if duration else MIN_MOTOR_SPEED
+        bus.write(motor, ADDR_ACCELERATION, struct.pack("<BHHH", acceleration, goals[motor], 0, motor_speed))
+    return True
 
 
-def _wait_until_there(goals: dict, timeout: float) -> bool:
+def _hold_position(bus: _Bus, ticks: dict, jog: bool = True) -> None:
+    acceleration, speed = (JOG_ACCELERATION, JOG_SPEED_TICKS) if jog else (ACCELERATION, NUDGE_SPEED)
+    for motor, tick in ticks.items():
+        bus.write(motor, ADDR_ACCELERATION, struct.pack("<BHHH", acceleration, tick, 0, speed))
+
+
+def _wait_until_there(goals: dict, timeout: float, jog_tolerance: int | None = None, can_trim=None) -> bool:
     bus = _connection()
     limits = dict(zip(MOTOR_IDS, _ticks_at_limits()))
     commanded = dict(goals)
@@ -415,9 +457,7 @@ def _wait_until_there(goals: dict, timeout: float) -> bool:
         ticks = _read_ticks()
         if _stop.is_set():
             # Abbruch: Ziel = jetzige Stellung, der Arm bleibt haltend stehen
-            for motor in goals:
-                bus.write(motor, ADDR_ACCELERATION, struct.pack(
-                    "<BHHH", ACCELERATION, ticks[motor], 0, NUDGE_SPEED))
+            _hold_position(bus, ticks, jog=jog_tolerance is not None)
             return False
         now = time.monotonic()
         if max(abs(ticks[m] - reference[m]) for m in goals) > STILL_TICKS:
@@ -428,6 +468,24 @@ def _wait_until_there(goals: dict, timeout: float) -> bool:
         # Der Arm steht.
         rest = {m: goals[m] - ticks[m] for m in goals}
         worst = max(abs(r) for r in rest.values())
+        if jog_tolerance is not None:
+            if worst <= jog_tolerance:
+                return True
+            trimmed = {m: max(limits[m][0], goals[m] - JOG_TRIM_TICKS,
+                              min(limits[m][1], goals[m] + JOG_TRIM_TICKS, commanded[m] + rest[m]))
+                       for m in goals}
+            if (can_trim is None or nudges >= 2 or worst > JOG_TRIM_TICKS or trimmed == commanded
+                    or not can_trim([_ticks_to_angle(i, ticks[m]) for i, m in enumerate(MOTOR_IDS)],
+                                    [_ticks_to_angle(i, trimmed[m]) for i, m in enumerate(MOTOR_IDS)])):
+                _hold_position(bus, ticks)
+                return False
+            travel = {m: abs(trimmed[m] - ticks[m]) for m in goals}
+            if not _write_goals(bus, trimmed, travel, max(travel.values()) / JOG_TRIM_SPEED, jog=True):
+                return False
+            commanded = trimmed
+            nudges += 1
+            reference, still_since = ticks, time.monotonic()
+            continue
         if worst <= NUDGE_TICKS or (worst <= ARRIVAL_TICKS and nudges == MAX_NUDGES):
             return True
         if nudges < MAX_NUDGES and worst <= NUDGE_RANGE_TICKS:
@@ -441,6 +499,9 @@ def _wait_until_there(goals: dict, timeout: float) -> bool:
             reference, still_since = ticks, now
     # Timeout. Ein Arm, der am Ziel ist, aber nicht ganz ruhig steht, zählt
     # trotzdem als angekommen.
+    if jog_tolerance is not None:
+        _hold_position(bus, ticks)
+        return False
     return max(abs(goals[m] - ticks[m]) for m in goals) <= ARRIVAL_TICKS
 
 

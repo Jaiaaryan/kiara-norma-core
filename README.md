@@ -1,62 +1,85 @@
 # PCB Bench Twin
 
-HardCoders’ Physical AI demo follows a Raspberry Pi Zero W program from deployment to verification on a Pimoroni Automation HAT. Two NormaCore ElRobots place multimeter probes, and the bench measures Relay 1, repairs a timing bug and measures again. The same website hosts the presentation, two digital twins and controls for the physical rig.
+HardCoders' Physical AI demo: two NormaCore ElRobot arms hold multimeter probes the way a person would (red on the signal, black on GND) and test a Raspberry Pi Zero W program running on a Pimoroni Automation HAT. The bench measures Relay 1, finds a timing bug, repairs it and measures again. One website holds the presentation, two digital twins (lab and hackathon rig) and the controls for the real arms.
 
-## Start the demo
+## Quick start
 
 ```bash
 npm install
 (cd sim && uv sync)
-npm run dev
+npm run dev            # web :3000 + sim :8765
 ```
 
-Open [the desktop app](http://localhost:3000). In **Vibe**, request a Relay 1 cadence, generate the Python program and review it before deployment. **Run & test in twin** loads the program and runs the bench verification. In Real robot mode the app uses the configured Pi deployment, or prompts the operator to start the program. Results include the relay trace and a verdict for each check.
+Open [localhost:3000](http://localhost:3000) on a desktop browser. Or run everything in Docker with `./bench.sh start` (`rebuild` after code changes, `logs`, `stop`).
 
-Use **Quick Test** to select a terminal, measurement and acceptance limits for the running program. Use **Manual** to jog and probe directly. [Settings](http://localhost:3000/settings) and the [Wiki](http://localhost:3000/wiki) are available from the sidebar.
+The twin runs end-to-end without any keys. Create `.env` from `.env.example` and set `OPENAI_API_KEY` to enable the coding model, AI test plans and meter reading. The real-arm pin finder uses the logged-in Claude Code CLI (`claude auth login`).
 
-To try the timing repair, open **Relay repair demo** in Vibe and select **Run relay verification**. A measured timing fault triggers a repair and a second capture. Both readings appear under **Verification results**.
+## Using the app
 
-Click **Present** for a guided walkthrough. Use **Back** and **Next** or the arrow keys to advance, and **Esc** to exit. The last slide starts with the original timing bug in the lab twin. After the measured result appears, **Next** opens the hackathon rig controls. Choose **Real robot** and confirm to connect the physical arms.
-
-With Docker, run `./bench.sh start`. Use `./bench.sh rebuild` after code changes. The twin works without an OpenAI key. To use the coding model or physical cameras, create `.env` from `.env.example` and set `OPENAI_API_KEY`.
+- **Vibe**: describe a Relay 1 cadence, generate the Python program, review it, then **Run & test in twin**. In real mode the program is deployed to the Pi (or the operator is asked to start it). Results show the relay trace and a verdict per check.
+- **Relay repair demo** (in Vibe): **Run relay verification** measures the timing fault, repairs it and captures a second trace. Both appear under **Verification results**.
+- **Quick Test**: pick a terminal, a measurement and limits, or **Generate from board spec**.
+- **Manual**: jog the arms and probe directly, torque on/off.
+- **Present**: a guided walkthrough (arrow keys, **Esc** to leave). The last slide hands over to the hackathon rig, where **Real robot** connects the physical arms.
+- [Settings](http://localhost:3000/settings) and the [Wiki](http://localhost:3000/wiki) (with short clips of every arm skill) are in the sidebar.
 
 ## What the test proves
 
-The initial program waits 2 seconds after every toggle instead of 1 second. One complete on/off cycle should take 2 seconds. In **Quick Test → Plan from a prompt or board specification**, **Generate from board spec** compiles the acceptance criteria in [automation_hat.json](sim/boards/automation_hat.json) into a repeatable procedure independent of the program revision.
+The first program sleeps 2 s after each toggle instead of 1 s. The contract in [automation_hat.json](sim/boards/automation_hat.json):
 
-| Relay 1 contract | Acceptable range |
+| Relay 1 | Accepted |
 | --- | --- |
 | Time between level changes | 0.85–1.15 s |
 | High level | 4.5–5.5 V |
 | Low level | −0.3–0.3 V |
 | Duty cycle | 40–60% |
 
-The bench probes Relay 1 COM against GND and captures 8 seconds of voltage. When timing fails but the voltage levels are valid, the loop can change the argument of the one sleep call between toggles. It deploys the new revision, verifies contact and captures another trace with the same criteria. Each revision retains its own measured evidence. Demo mode uses the simulated meter and a built-in timing repair. With demo mode off, the coding model proposes the delay from the observed failure.
+The bench probes Relay 1 COM against GND for 8 s. If timing fails but the levels are fine, the loop changes the one sleep call, redeploys, checks contact and measures again with the same criteria. Every revision keeps its own evidence. Demo mode uses the simulated meter and a built-in fix; otherwise the coding model proposes the delay from the measured failure.
 
-## Connect the hackathon rig
+## How it works
 
-1. Select the **Hackathon** profile in Simulation. Match the physical setup to [hackathon.yaml](sim/config/hackathon.yaml). Measure the arm bases, probe height, marker centers and camera locations. Print the [80 mm ArUco sheets reused from NormaCore](public/venue/fixture-markers-80mm.pdf) at actual size and check the scale bar.
-2. Connect the two servo buses and calibrate the joint zeros and directions in [calibration.yaml](sim/config/calibration.yaml). For a local server, run `cd sim && uv sync --extra hardware`. With Docker, map the USB devices in [docker-compose.yml](docker-compose.yml). Do not have the bench server and Station drive the same buses simultaneously. Enter Real mode with both buses connected. The server reads all 14 joint positions and uses those measured positions for the initial hold. MuJoCo mirrors the calibrated motion using the probe holders mounted on the motor-7 horns. The physical verdict comes from the meter LCD or SCPI. Dry-run above the fixture before probing.
-3. The HAT sits on a Raspberry Pi Zero W v1.1 in the small printed holder, which supports the overhanging side of the HAT so the stack lies level on the desk. With the Pi powered off, jumper its HAT’s labeled **5 V → Relay 1 NO** and **GND → Relay 1 NC**. The meter red lead goes to V and its probe touches Relay 1 COM. Black goes to meter COM and its probe touches a separate HAT GND screw. Use the low-voltage 5 V fixture. See the [Pimoroni wiring and library guide](https://learn.pimoroni.com/article/getting-started-with-automation-hat-and-phat#relays).
-4. Set the Extech EX330 to DC V on the fixed 40 V range. In **Settings → Cameras**, assign the overview and DMM USB feeds. Frame the LCD so the digits and decimal point fill the meter feed without glare. Use the 1920 × 1080 overview feed when available, with the FOV measured for that mode. Assign the wrist camera or disable its refinement. The EX330 updates the display about twice per second. The camera capture timestamps frames before transcription. See the [EX330 manual](https://www.manualslib.com/manual/577521/Extech-Instruments-Ex330.html?page=19).
-5. Install Pimoroni’s `automationhat` Python library on the Pi. Leave `dut.ssh` unset for an operator deployment prompt, or set `host`, `user`, `path` and `restart` in the active profile. Use key-based SSH and a restart command that verifies the relay program is running. For example, use an existing Pi systemd service configured with the Python environment that contains `automationhat` and run `systemctl --user restart relay-demo && systemctl --user is-active relay-demo` after the upload.
-6. In the app, switch to **Real robot**, start with a low speed override, and keep physical power cutoff and the app E-stop accessible. Vibe checks both buses, the camera assignments and AI availability before the run starts.
+- **Twin** ([sim/benchsim](sim/benchsim)): MuJoCo physics, IK, RRT-Connect planning and atomic skills (`probe`, `retract`, `home`, `reseat`, `check_pair`, …), streamed over WebSocket to a three.js scene ([components/scene](components/scene)).
+- **Executor** ([lib/executor.ts](lib/executor.ts)): the AI decides *what* to measure; the executor runs a fixed procedure: set up the meter → black on GND → red on signal → verify contact → read → lift. The [agent loop](lib/loop.ts) handles deploy, evidence and repair.
+- **Top camera**: a phone running IP Webcam, 595 mm above the desk, is the only camera. It locates the board via ArUco markers and reads the Extech EX330's LCD.
+- **Real arms** ([sim/pinpipe](sim/pinpipe), `real.driver: pinpipe`): Claude finds the described pin on the top-camera photo, ArUco markers turn the pixel into table millimetres, a per-arm fit maps that into arm coordinates, and the joints are solved from the ElRobot URDF and sent straight to the Feetech servos. The twin mirrors the measured joints. There is no contact sensor yet: reaching the planned height counts as contact and the reading confirms it.
 
-### Control the relay blink service
+## The hackathon rig
 
-The [relay helper](relay-pi.sh) connects over SSH to `relayadmin@192.168.1.41` (`relay-pi`) and controls the Pi’s `relay-cycle.service`. Run it from the repository root.
+| Arm | Bus serial | Probe |
+| --- | --- | --- |
+| `rechts` (leader) | 5B3D049434 | red |
+| `links` (follower) | 5B3E090139 | black |
+
+1. **Layout**: match the desk to [hackathon.yaml](sim/config/hackathon.yaml). Print the [80 mm ArUco sheets](public/venue/fixture-markers-80mm.pdf) at actual size and check the scale bar.
+2. **Calibrate** (in `sim/pinpipe`, on the machine the arms are plugged into): `python calibrate_table.py` once per sheet layout, `python robot_control.py --robot NAME calibrate` for the servo stops, then `python calibrate_robot.py --robot NAME` (hold the needle vertical twice, touch the numbered checkerboard corners). Both arms are calibrated (leave-one-out error about 8 mm left, 5 mm right); this stays valid while arms, sheets and phone stay put.
+3. **Try one arm** without the twin: `python goto_pin.py "Relay 1 COM" --zoom --robot rechts --dry-run`, then without `--dry-run`.
+4. **DUT**: the HAT sits on the Pi Zero W in its printed holder. With the Pi off, jumper **5 V → Relay 1 NO** and **GND → Relay 1 NC**. Red probe on Relay 1 COM, black on a separate GND screw. See the [Pimoroni guide](https://learn.pimoroni.com/article/getting-started-with-automation-hat-and-phat#relays).
+5. **Meter**: EX330 on DC V, fixed 40 V range, LCD face-up in the camera's view without glare. Set the camera address in **Settings → Top camera** and calibrate it.
+6. **Go**: switch to **Real robot**, start slow, and keep the power cutoff and the app's E-stop in reach. Only one program may drive the servo buses at a time (not Station, not the kiara console).
+
+Another PC: `npm ci`, `cd sim && uv sync`, then `BENCH=hackathon npm run dev` (PowerShell: `$env:BENCH = "hackathon"; npm run dev`).
+
+### Relay blink service
+
+[relay-pi.sh](relay-pi.sh) controls `relay-cycle.service` on the Pi (`relayadmin@192.168.1.41`) over SSH:
 
 ```bash
-./relay-pi.sh on       # Start blinking Relay 1
-./relay-pi.sh off      # Stop blinking and turn Relay 1 off
-./relay-pi.sh status   # Check whether the service is active or inactive
+./relay-pi.sh on | off | status
 ```
 
-The Pi’s SSH host key must already be in your known hosts. The helper uses normal SSH authentication or, if a saved password is present, reads it with `sshpass` from `${XDG_CONFIG_HOME:-$HOME/.config}/relay-pi/ssh-password`. Keep that file private with permissions `0600`. Stopping the service leaves it enabled at boot.
+The Pi's host key must be in your known hosts. A saved password can live in `${XDG_CONFIG_HOME:-$HOME/.config}/relay-pi/ssh-password` (mode `0600`).
 
 ## Project map
 
-- The **Lab** camera preset looks down the maker-space aisle. The [presentation](lib/presentation.ts) follows the route from the event room through the glass vestibule to the electronics benches. The venue geometry uses estimated dimensions from the Karlsruhe walkthrough (`IMG_8624.MOV`) and the [reference photos](public/venue). The two `ka-street-*.webp` textures are rectified façade crops from that walkthrough.
-- [Bench executor](lib/executor.ts) compiles and runs the fixed probe procedure. [Agent loop](lib/loop.ts) handles deployment, evidence and repair.
-- Both twins use the black ElRobot pair, horn-mounted probe holders, fixture and motion settings in [hackathon.yaml](sim/config/hackathon.yaml). The [lab bench](sim/config/bench.yaml) has a scope and bench DMM. The first-floor rig has an Extech EX330 read by the top camera.
-- [AGENTS.md](AGENTS.md) has the architecture, branch rules and development commands. See [model credits](public/models/CREDITS.md) for downloaded assets.
+| Path | What |
+| --- | --- |
+| [app](app), [components](components), [lib](lib) | Next.js app: UI, 3D scene, executor, AI routes |
+| [sim/benchsim](sim/benchsim) | Twin server: physics, planning, skills, vision, electrical model |
+| [sim/pinpipe](sim/pinpipe) | Real-arm pin pipeline and calibration files |
+| [sim/config](sim/config) | Bench profiles (`bench.yaml` = lab, `hackathon.yaml` = rig) |
+| [robot](robot) | The team's arm workspace (git subtree of kiara-norma-core `main`) |
+| [public/venue](public/venue) | Venue photos and textures for the Karlsruhe lab twin |
+
+[AGENTS.md](AGENTS.md) has the architecture, frames, branch rules and all commands. Credits: [models](public/models/CREDITS.md), [pin pipeline](sim/pinpipe/NOTICE.md).
+
+Built at the hackathon by the HardCoders. Thanks to NormaCore for the ElRobot and to everyone who lent a probe. 🔧

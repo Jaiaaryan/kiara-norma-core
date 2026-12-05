@@ -1,10 +1,11 @@
 "use client";
 // ElRobot arms (follower + leader) from the real STL meshes, body poses streamed from MuJoCo.
 import { useFrame, useLoader } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { poses } from "@/lib/sim";
+import { useBench } from "@/lib/store";
 import { mjQuat, smoothStl, Y_TO_Z } from "@/lib/three-utils";
 import type { GeomMeta, SceneMeta } from "@/lib/types";
 
@@ -91,6 +92,68 @@ export function Robots({ scene }: { scene: SceneMeta }) {
           {gs.map((g) => (g.type === "mesh" ? <MeshGeom key={g.id} g={g} raw={byUrl[g.mesh_url!]} /> : <PrimitiveGeom key={g.id} g={g} />))}
         </group>
       ))}
+    </group>
+  );
+}
+
+// Shadow of each arm at the end of the motion it is running (sim/benchsim/sim.py ghost_state).
+const ghostMat = new THREE.MeshBasicMaterial({ color: "#fff066", transparent: true, opacity: 0.22, depthWrite: false });
+const ghostEdge = new THREE.MeshBasicMaterial({ color: "#fff066", transparent: true, opacity: 0.5, wireframe: true, depthWrite: false });
+
+function GhostMesh({ g, raw }: { g: GeomMeta; raw?: THREE.BufferGeometry }) {
+  const q = useMemo(() => mjQuat(g.quat), [g.quat]);
+  const geo = useMemo(() => (g.type === "mesh" && raw ? smoothStl(g.mesh_url!, raw) : null), [g, raw]);
+  if (geo) {
+    const s = (g.mesh_scale ?? [0.001, 0.001, 0.001]) as [number, number, number];
+    return <mesh geometry={geo} position={g.pos} quaternion={q} scale={s} material={ghostMat} renderOrder={5} />;
+  }
+  let prim: React.ReactNode = null;
+  if (g.type === "capsule") prim = <capsuleGeometry args={[g.size[0], g.size[1] * 2, 4, 10]} />;
+  else if (g.type === "cylinder") prim = <cylinderGeometry args={[g.size[0], g.size[0], g.size[1] * 2, 12]} />;
+  else if (g.type === "box") prim = <boxGeometry args={[g.size[0] * 2, g.size[1] * 2, g.size[2] * 2]} />;
+  else if (g.type === "sphere") prim = <sphereGeometry args={[g.size[0], 10, 8]} />;
+  if (!prim) return null;
+  const alongZ = g.type === "capsule" || g.type === "cylinder";
+  return (
+    <group position={g.pos} quaternion={q}>
+      <mesh rotation={alongZ ? Y_TO_Z : [0, 0, 0]} material={g.name.includes("probe_tip") ? ghostEdge : ghostMat} renderOrder={5}>
+        {prim}
+      </mesh>
+    </group>
+  );
+}
+
+export function RobotGhosts({ scene }: { scene: SceneMeta }) {
+  const ghost = useBench((s) => s.state?.ghost);
+  const geoms = useMemo(() => scene.geoms.filter((g) => g.role === "robot" || g.role === "tool"), [scene]);
+  const urls = useMemo(() => [...new Set(geoms.filter((g) => g.mesh_url).map((g) => g.mesh_url!))], [geoms]);
+  const stls = useLoader(STLLoader, urls);
+  const byUrl = useMemo(() => Object.fromEntries(urls.map((u, i) => [u, stls[i]])), [urls, stls]);
+  const ref = useRef<THREE.Group>(null);
+  // overlay layer: not in the offscreen camera renders the vision pipeline sees, and never picked by clicks
+  useEffect(() =>
+    ref.current?.traverse((o) => {
+      o.layers.set(1);
+      o.raycast = () => {};
+    }),
+  );
+  if (!ghost) return null;
+  return (
+    <group ref={ref}>
+      {Object.entries(ghost).flatMap(([arm, gh]) =>
+        gh.bodies.map((id, k) => {
+          const [w, x, y, z] = gh.xquat[k];
+          return (
+            <group key={`${arm}-${id}`} position={gh.xpos[k]} quaternion={new THREE.Quaternion(x, y, z, w)}>
+              {geoms
+                .filter((g) => g.body === id)
+                .map((g) => (
+                  <GhostMesh key={g.id} g={g} raw={g.mesh_url ? byUrl[g.mesh_url] : undefined} />
+                ))}
+            </group>
+          );
+        }),
+      )}
     </group>
   );
 }

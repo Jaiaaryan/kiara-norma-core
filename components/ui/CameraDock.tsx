@@ -1,11 +1,11 @@
 "use client";
-// Live camera tiles (sim: rendered twin cameras, real: USB webcams). Click a tile to enlarge.
+// Live top-camera tile (sim: rendered twin camera, real: IP webcam or USB). Click to enlarge.
 import { useEffect, useRef, useState } from "react";
 import { CAMERA_ROLES, ipCamFrameUrl, previewCanvases, startUsb, usbVideo } from "@/lib/cameras";
 import { useBench, useSettings } from "@/lib/store";
 import type { CameraRole } from "@/lib/types";
 
-const LABEL: Record<CameraRole, string> = { overview: "Overview", gripper: "Gripper", scope: "Scope", dmm: "DMM" };
+const LABEL: Record<CameraRole, string> = { overview: "Top cam" };
 
 function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick: () => void }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -116,7 +116,6 @@ export function CameraDock({ left = 216, bottom = 78 }: { left?: number; bottom?
   const cams = useSettings((s) => s.cameras);
   const sceneCams = useBench((s) => s.scene?.cameras);
   const [big, setBig] = useState<CameraRole | null>(null);
-  // only the cameras this bench has (the hackathon rig has no scope camera)
   const roles = CAMERA_ROLES.filter((r) => cams[r].enabled && (!sceneCams || r in sceneCams));
   return (
     <div className="absolute z-10 flex items-end gap-2" style={{ left, bottom, right: 448 }}>
@@ -124,7 +123,7 @@ export function CameraDock({ left = 216, bottom = 78 }: { left?: number; bottom?
         className="glass text-[10px] uppercase tracking-[0.08em] px-2 h-[22px] self-end shrink-0 whitespace-nowrap hover:bg-yellow hover:text-black"
         onClick={() => useSettings.getState().set({ camPreviews: !show })}
       >
-        {show ? "Hide cams" : "Cams"}
+        {show ? "Hide top cam" : "Top cam"}
       </button>
       {show && (
         <div className="flex gap-2 items-end min-w-0 flex-1">

@@ -196,12 +196,15 @@ def _lm(fun, x: np.ndarray, iters: int = 80) -> np.ndarray:
     return x
 
 
-def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dict | None = None, keep_lens: bool = False) -> dict:
+def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dict | None = None, keep_lens: bool = False,
+              height_mm: float | None = None) -> dict:
     """One frame of the desk -> lens + camera pose + measured marker layout.
 
     Joint fit (bundle adjustment on one plane): focal length, k1, k2, camera pose, checker square scale and the 2D
     pose of every visible marker (80 mm squares). The markers sit near the image corners, where they pin the lens
-    distortion that the central checkerboard alone cannot. fixture: configured fixture meta (approximate layout)."""
+    distortion that the central checkerboard alone cannot. fixture: configured fixture meta (approximate layout).
+    height_mm: measured camera height above the marker plane. Looking straight down, focal length and height trade
+    off, so a tape-measured height pins f (k1, k2 and the pose are still fitted)."""
     h, w = img.shape[:2]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     ch = find_checker(gray, square_mm)
@@ -221,7 +224,7 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
     # the lens (f, k1, k2) is only observable with the whole checkerboard in view (an arm or the board on it lets
     # focal length and camera height trade off): otherwise keep the lens of the previous calibration
     full = len(obj_c) >= FULL_PATTERN[0] * FULL_PATTERN[1]
-    fix_lens = (keep_lens or not full) and prev is not None and prev.get("image_size") == [w, h]
+    fix_lens = (keep_lens or not full or height_mm) and prev is not None and prev.get("image_size") == [w, h]
     if fix_lens:
         K, dist = np.array(prev["K"]), np.array(prev["dist"], float)
         _, rv0, tv0 = cv2.solvePnP(obj3, img_c.astype(np.float32), K, dist)
@@ -250,7 +253,14 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
         return pr.reshape(-1, 2)
 
     x0 = np.r_[K[0, 0], dist[0], dist[1], rv[0].ravel(), tv[0].ravel(), 1.0, mk0]
-    if fix_lens:
+    if fix_lens and height_mm:
+        f, y = x0[0], x0[1:]
+        for _ in range(6):      # fit everything but f, then scale f so the camera sits at the measured height
+            y = _lm(lambda y: (model(np.r_[f, y]) - obs).ravel(), y)
+            Rh, _ = cv2.Rodrigues(y[2:5])
+            f *= height_mm / abs((-Rh.T @ y[5:8])[2])
+        x = np.r_[f, y]
+    elif fix_lens:
         lens = x0[:3].copy()
         x = np.r_[lens, _lm(lambda y: (model(np.r_[lens, y]) - obs).ravel(), x0[3:])]
     else:
@@ -316,7 +326,7 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
         "time": time.time(), "image_size": [w, h], "K": K.tolist(), "dist": dist.tolist(),
         "rms_checker_px": round(float(np.sqrt(np.mean(res[:nc] ** 2))), 3),
         "rms_markers_px": round(float(np.sqrt(np.mean(res[nc:] ** 2))), 3),
-        "checker_corners": int(nc), "lens": "kept from previous calibration" if fix_lens else "fitted", "checker_square_mm": round(float(square_mm * sc), 3),
+        "checker_corners": int(nc), "lens": f"f from the measured height ({height_mm:.0f} mm)" if height_mm else "kept from previous calibration" if fix_lens else "fitted", "checker_square_mm": round(float(square_mm * sc), 3),
         "layout_shift_mm": round(fit_err, 1),
         "R": R_fx.tolist(), "t": t_fx.tolist(), "cam_pos_mm": cam_pos.round(2).tolist(),
         "fovy_deg": round(math.degrees(2 * math.atan(h / 2 / f)), 3),

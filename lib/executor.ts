@@ -1,11 +1,11 @@
 "use client";
 // Plan executor. The AI plans WHAT to measure (points + measurements); the bench procedure is fixed and compiled
 // here (compileSteps), like a test engineer would do it by hand:
-//   survey: find every probe point (overview cam -> AI -> snap, gripper-cam refine)
+//   survey: find every probe point (top cam -> AI -> snap)
 //   per measurement: instruments auto setup -> black probe on a reachable GND -> red probe on the signal ->
 //                    verify contact (switches + floating-input check, reseat) -> autoset if needed -> read -> lift red
 //   end: lift black, park both arms.
-import { captureCamera, grabDmmFromTopCam, startUsb, topCamSeesDmm } from "./cameras";
+import { captureCamera, grabDmmFromTopCam, topCamSeesDmm } from "./cameras";
 import { getDut, type DutInfo } from "./dut";
 import { DEFAULT_TOL, lintPlan } from "./lint";
 import {
@@ -22,7 +22,6 @@ import {
   type PlanAI,
   type ProbePoint,
   type Report,
-  type ScopeReading,
   type Step,
   type Target,
   type TargetKind,
@@ -31,7 +30,7 @@ import {
 import { analyzeTimeline, describeTimeline, timelineSummary } from "./timeline";
 import { simGet, simPost, skill } from "./sim";
 import { useBench, useSettings, type LogLine, type PcbLocation, type StepStatus } from "./store";
-import type { CameraRole, DmmState, ScopeState, SimState } from "./types";
+import type { DmmState, ScopeState, SimState } from "./types";
 
 const log = (level: LogLine["level"], msg: string, img?: string) =>
   useBench.getState().addLog(level, msg, img);
@@ -67,8 +66,6 @@ export const hasScope = () => Boolean(sceneNow()?.instruments?.scope);
 /** false: handheld DMM without a remote interface (Extech EX330). Real bench: camera only. Sim: the truth is still served. */
 export const dmmHasApi = () => sceneNow()?.instruments?.dmm?.has_api !== false;
 const useApi = () => useSettings.getState().useInstrumentApi || demoMode;
-/** A camera role exists on this bench and is enabled in the settings. */
-const camOn = (role: CameraRole) => Boolean(sceneNow()?.cameras?.[role]) && useSettings.getState().cameras[role].enabled;
 const aiVision = () => !demoMode && !noVision() && (isSim() ? useSettings.getState().aiReadInSim : true);
 /** Honest name of where an interface reading comes from. */
 const apiName = () => (!isSim() ? "SCPI" : dmmHasApi() ? "sim interface" : "sim truth (this meter has no interface, on the real bench the camera reads it)");
@@ -104,7 +101,7 @@ function parallaxCorrect(xr: number, yr: number, hMm: number, cam: number[] | un
 
 // ------------------------------------------------------------------------------------------ skills
 export async function locatePcb(): Promise<PcbLocation> {
-  log("info", "Overview camera: locating fixture markers + PCB");
+  log("info", "Top camera: locating fixture markers + PCB");
   const { sceneVersion } = useBench.getState();
   const shot = await captureCamera("overview");
   if (useBench.getState().sceneVersion !== sceneVersion) throw new Error("Board changed during camera capture");
@@ -163,8 +160,10 @@ function oracleTarget(p: ProbePoint): Target | null {
 type Crop = { image: string; x0: number; y0: number; x1: number; y1: number };
 
 async function locatePoint(p: ProbePoint) {
-  if (pinPipeline()) {
-    // Our own vision (sim/pinpipe): Claude finds the described point on the top-camera photo. The board model only
+  if (pinPipeline() && !noVision()) {
+    // Our own vision (sim/pinpipe), with Settings -> AI -> "real: use cameras" on: Claude finds the described point on
+    // the top-camera photo. Off (default): the pin comes from the twin's board model (placed by the top-cam
+    // calibration) like any no-vision run; the pipeline still drives the arms. The board model only
     // supplies the feature height of a known pad; the position comes from the picture.
     const known = oracleTarget(p);
     const height = known?.height_mm ?? KIND_HEIGHT_MM[p.target_kind];
@@ -222,61 +221,6 @@ async function locatePoint(p: ProbePoint) {
   }
 }
 
-async function refinePoint(p: ProbePoint) {
-  if (pinPipeline()) return log("info", `${p.id}: no wrist-camera refine with the pin pipeline`);
-  if (groundTruth() || !useSettings.getState().refinePins || !camOn("gripper") || (!isSim() && !useSettings.getState().cameras.gripper.deviceId)) return log("info", `${p.id}: gripper-cam refine disabled`);
-  const t = targetOf(p.id);
-  if (!t) throw new Error("locate_point first");
-  if (t.source === "sim-oracle") return log("info", `${p.id}: refine skipped (ground truth)`);
-  const h = KIND_HEIGHT_MM[t.kind];
-  const camArm = armFor("reference"); // the wrist camera rides on the black probe's carrier
-  let moved = false;
-  for (const dz of [34, 48]) {
-    try {
-      await skill("move_to", { arm: camArm, xyz: [t.x_mm, t.y_mm, planeZ() + dz], frame: "fixture" });
-      moved = true;
-      break;
-    } catch {
-      /* try higher */
-    }
-  }
-  if (!moved) return log("warn", `${p.id}: can't hover the gripper cam there - keeping overview estimate`);
-  await sleep(250);
-  const shot = await captureCamera("gripper");
-  if (!shot.pose) throw new Error("gripper camera pose unknown");
-  const rect = await simPost<{ image_id: string }>("/api/vision/rectify_pose", {
-    image: shot.image,
-    fovy_deg: shot.fovy,
-    cam_pos: shot.pose.pos,
-    cam_rot: shot.pose.rot,
-    center_mm: [t.x_mm, t.y_mm],
-    size_mm: 24,
-    px_per_mm: 20,
-    height_mm: h,
-  });
-  const crop = await simPost<Crop>("/api/vision/crop", { image_id: rect.image_id, center_mm: [t.x_mm, t.y_mm], size_mm: 12, out_px: 900, grid_mm: 1, marks: [{ x: t.x_mm, y: t.y_mm }] });
-  const r = (await aiPost<{ result: LocateResult }>("/api/ai/locate", {
-    query: p.target_query,
-    kind_hint: t.kind,
-    image: crop.image,
-    extent: crop,
-    pass: 3,
-    context: "Close-up from the gripper camera, rectified at the feature height.",
-  })).result;
-  if (!r.found || r.x_mm == null || r.y_mm == null) return log("warn", `${p.id}: refine found nothing - keeping estimate`);
-  let x = r.x_mm,
-    y = r.y_mm;
-  const sn = await simPost<{ x_mm: number; y_mm: number; snapped: boolean }>("/api/vision/snap", { image_id: rect.image_id, x_mm: x, y_mm: y, radius_mm: 0.8 });
-  if (sn.snapped) {
-    x = sn.x_mm;
-    y = sn.y_mm;
-  }
-  const d = Math.hypot(x - t.x_mm, y - t.y_mm);
-  if (d > 4) return log("warn", `${p.id}: refine jumped ${d.toFixed(1)} mm - rejected`);
-  setTarget(p.id, { ...t, x_mm: +x.toFixed(2), y_mm: +y.toFixed(2), source: "gripper", confidence: r.confidence, crops: [...(t.crops ?? []), crop.image] });
-  log("ok", `${p.id} refined → (${x.toFixed(2)}, ${y.toFixed(2)}) mm (Δ ${d.toFixed(2)} mm)`, crop.image);
-}
-
 // ------------------------------------------------------------------------------------------ two-probe measurement
 /** Which arm holds which probe (signal = red, reference = black). */
 function armFor(role: "signal" | "reference"): string {
@@ -286,6 +230,7 @@ function armFor(role: "signal" | "reference"): string {
 
 let refOn: { point_id: string; outcome: ProbeOutcome } | null = null; // black probe currently sitting on this GND point
 let sigDown = false;
+let sigFirst: string | null = null; // measurement whose red probe went down before the black one
 
 const pt = (id: string) => {
   const t = targetOf(id);
@@ -303,7 +248,7 @@ type ProbeRes = {
   yielded?: string[];
 };
 
-async function probeArm(arm: string, pointId: string, awayFrom: { x: number; y: number }, autoYield: boolean, what: string): Promise<ProbeOutcome> {
+async function probeArm(arm: string, pointId: string, awayFrom: { x: number; y: number } | undefined, autoYield: boolean, what: string): Promise<ProbeOutcome> {
   const p = pt(pointId);
   const res = await skill<ProbeRes>("probe", {
     arm,
@@ -312,8 +257,7 @@ async function probeArm(arm: string, pointId: string, awayFrom: { x: number; y: 
     frame: "fixture",
     label: pointId,
     height_mm: p.height_mm,
-    lean: true, // offer wrist separation for two-probe placements
-    away_from: [awayFrom.x, awayFrom.y],
+    away_from: awayFrom ? [awayFrom.x, awayFrom.y] : undefined,
     auto_yield: autoYield,
   });
   const out: ProbeOutcome = {
@@ -350,29 +294,34 @@ async function setupInstruments(m: Measurement) {
   log("info", `${m.id} setup (${needs ? "operator" : "auto"}): ${res.operator_text}`);
 }
 
-/** Black probe onto a GND point from which the red probe can still reach the signal (planned for both arms). */
+/** Black probe onto a GND point from which the red probe can still reach the signal (planned for both arms).
+ *  When one arm would block the other in that order, the red probe goes down first and the black one around it. */
 async function placeReference(m: Measurement) {
   const refArm = armFor("reference");
   const sig = pt(m.signal_point);
   const cands = m.reference_points.filter((id) => targetOf(id));
   if (!cands.length) throw new Error("no located GND point for the black probe");
   const order = refOn ? [refOn.point_id, ...cands.filter((c) => c !== refOn!.point_id)] : cands;
-  const pair = await simPost<{ ok: boolean; reference: string | null; tried: { id: string; error: string }[] }>("/api/skills/check_pair", {
+  const pair = await simPost<{ ok: boolean; reference: string | null; order?: "reference_first" | "signal_first" | null; tried: { id: string; order?: string; error: string }[] }>("/api/skills/check_pair", {
     args: { signal: sig, references: order.map(pt), frame: "fixture" },
   });
-  if (pair.tried?.length) log("info", `${m.id}: black probe can't sit on ${pair.tried.map((t) => t.id).join(", ")} while red reaches ${m.signal_point}`);
+  const blocked = pair.tried?.filter((t) => t.order !== "signal_first").map((t) => t.id) ?? [];
+  if (blocked.length) log("info", `${m.id}: black probe can't sit on ${blocked.join(", ")} while red reaches ${m.signal_point}`);
   if (!pair.ok || !pair.reference) throw new Error(`no GND point lets both probes reach ${m.signal_point}`);
   const st = await simGet<SimState>("/api/state");
-  if (refOn && refOn.point_id === pair.reference && st.arms[refArm]?.probe?.switch) {
+  const redFirst = pair.order === "signal_first"; // no order (pin pipeline bridge): black first
+  if (refOn && refOn.point_id === pair.reference && !redFirst && st.arms[refArm]?.probe?.switch) {
     log("info", `${m.id}: black probe stays on ${refOn.point_id}`);
     patch(m.id, { reference: refOn.outcome });
     return;
   }
-  if (refOn) {
-    await skill("retract", { arm: refArm });
-    refOn = null;
+  await liftReference();
+  if (redFirst) {
+    log("info", `${m.id}: red probe goes down first, black probe onto ${pair.reference} around it`);
+    await probeSignal(m, pt(pair.reference), true);
+    sigFirst = m.id;
   }
-  const out = await probeArm(refArm, pair.reference, sig, true, "black probe");
+  const out = await probeArm(refArm, pair.reference, sig, !redFirst, "black probe");
   patch(m.id, { reference: out });
   if (!out.touched) {
     await skill("retract", { arm: refArm }).catch(() => undefined);
@@ -388,10 +337,14 @@ async function placeReference(m: Measurement) {
   }
 }
 
-async function probeSignal(m: Measurement) {
-  if (!refOn) throw new Error("black probe is not placed");
+async function probeSignal(m: Measurement, awayFrom?: { x: number; y: number }, autoYield = false) {
+  if (sigFirst === m.id) {
+    sigFirst = null; // already down (placed before the black probe)
+    return;
+  }
+  if (!awayFrom && !refOn) throw new Error("black probe is not placed");
   sigDown = true;
-  const out = await probeArm(armFor("signal"), m.signal_point, pt(refOn.point_id), false, "red probe");
+  const out = await probeArm(armFor("signal"), m.signal_point, awayFrom ?? pt(refOn!.point_id), autoYield, "red probe");
   patch(m.id, { signal: out });
   if (!out.touched) throw new Error("red probe found no contact");
 }
@@ -544,14 +497,12 @@ export async function recordTimeline(m: Measurement): Promise<Timeline> {
 /** Capture timestamps before OCR, so request latency never becomes relay timing. */
 export async function recordTimelineFromCamera(m: Measurement, seconds: number): Promise<Timeline> {
   if (noVision()) throw new Error("real run without cameras: no meter timeline");
-  const viaTop = !camOn("dmm") && topCamSeesDmm();
-  if (!camOn("dmm") && !viaTop) throw new Error("No camera sees the multimeter: put it in the top camera's view");
-  const video = isSim() || viaTop ? null : await startUsb("dmm");
-  if (!isSim() && !viaTop && (!video || !video.videoWidth)) throw new Error("Assign the multimeter USB camera in Settings");
+  // The only camera is the top cam: the sim server crops the meter out of its real frames (not available in the twin).
+  if (!topCamSeesDmm()) throw new Error("No camera sees the multimeter: the real top camera reads it (needs the meter in its view)");
   const frames: { t: number; image: ImageBitmap }[] = [];
   const work = document.createElement("canvas");
   work.width = 320;
-  work.height = viaTop ? 270 : 180; // top-cam crop of the meter is roughly square
+  work.height = 270; // top-cam crop of the meter is roughly square
   const frame = work.getContext("2d")!;
   const period = 160;
   try {
@@ -563,14 +514,10 @@ export async function recordTimelineFromCamera(m: Measurement, seconds: number):
       // Skip slots missed by a stalled tab instead of timestamping duplicate frames in a burst.
       if (performance.now() - t0 >= (i + 1) * period) continue;
       const t = (performance.now() - t0) / 1000;
-      if (video) {
-        frame.drawImage(video, 0, 0, work.width, work.height);
-      } else {
-        const img = new Image();
-        img.src = viaTop ? await grabDmmFromTopCam() : (await captureCamera("dmm")).image;
-        await img.decode();
-        frame.drawImage(img, 0, 0, work.width, work.height);
-      }
+      const img = new Image();
+      img.src = await grabDmmFromTopCam();
+      await img.decode();
+      frame.drawImage(img, 0, 0, work.width, work.height);
       frames.push({ t, image: await createImageBitmap(work) });
     }
     if (stopFlag) throw new Error("Recording stopped");
@@ -611,7 +558,7 @@ export async function recordTimelineFromCamera(m: Measurement, seconds: number):
     const maxGap = Math.min(0.65, (expectedInterval(m) ?? 1) * 0.65);
     const gaps = samples.map(([t], i) => t - (samples[i - 1]?.[0] ?? 0));
     if (samples.length < seconds * 4 || Math.max(...gaps, seconds - (samples.at(-1)?.[0] ?? 0)) > maxGap) {
-      throw new Error("The LCD was unreadable for too much of the capture. Fill the meter camera view with the display, remove glare and lock the DC voltage range.");
+      throw new Error("The LCD was unreadable for too much of the capture. Keep the meter display face-up in the top camera's view, remove glare and lock the DC voltage range.");
     }
     return analyzeTimeline(samples, { source: "camera", window_s: seconds, image: sheets[0]?.image });
   } finally {
@@ -626,25 +573,25 @@ async function readDmm(m: Measurement, mode: string) {
     const api = await simGet<{ ok: boolean } & Partial<DmmState>>("/api/instruments/dmm").catch(() => null);
     if (api?.ok) out.api = api as Record<string, unknown>;
   }
-  // Vision only when needed (saves tokens): a meter camera if there is one, else the top-cam crop of the meter,
-  // and the top cam only when no instrument interface gave a value (the hackathon EX330 has none).
-  const viaTop = !camOn("dmm") && topCamSeesDmm() && !out.api;
-  if ((camOn("dmm") || viaTop) && aiVision()) {
+  // Vision only when needed (saves tokens): the top-cam crop of the meter, and only when no instrument interface
+  // gave a value (the hackathon EX330 has none).
+  const viaTop = topCamSeesDmm() && !out.api;
+  if (viaTop && aiVision()) {
     try {
-      const image = viaTop ? await grabDmmFromTopCam() : (await captureCamera("dmm")).image;
+      const image = await grabDmmFromTopCam();
       out.image = image;
       const model = sceneNow()?.instruments?.dmm?.model;
       out.vision = (await aiPost<{ reading: DmmReading }>("/api/ai/read", {
-        instrument: "dmm", image, detail: viaTop ? "low" : "high",
-        hint: `expected mode ${mode}${model ? `, meter: ${model}` : ""}${viaTop ? ". Top-down crop of the meter lying on the desk (display may be rotated or partly cut off)" : ""}`,
+        instrument: "dmm", image, detail: "low",
+        hint: `expected mode ${mode}${model ? `, meter: ${model}` : ""}. Top-down crop of the meter lying on the desk (display may be rotated or partly cut off)`,
       })).reading;
       if (out.vision && !out.vision.readable && /[µu]?A\b|Ω|ohm/i.test(out.vision.display_text)) log("warn", `DMM ${m.id}: meter is not on volts (shows "${out.vision.display_text}") - turn the dial to V`);
     } catch (e) {
-      if (!(e instanceof AiOffline)) log("warn", `DMM vision${viaTop ? " (top cam)" : ""}: ${(e as Error).message}`);
+      if (!(e instanceof AiOffline)) log("warn", `DMM vision (top cam): ${(e as Error).message}`);
     }
   }
   patch(m.id, { dmm: out });
-  log("ok", `DMM ${m.id}: ${viaTop ? "top cam" : "camera"} ${out.vision?.readable ? out.vision.display_text : "–"} · ${out.api ? `${apiName()} ${(out.api as { text?: string }).text ?? "–"}` : "no interface reading"}`, out.image);
+  log("ok", `DMM ${m.id}: top cam ${out.vision?.readable ? out.vision.display_text : "–"} · ${out.api ? `${apiName()} ${(out.api as { text?: string }).text ?? "–"}` : "no interface reading"}`, out.image);
 }
 
 async function readScope(m: Measurement) {
@@ -654,15 +601,7 @@ async function readScope(m: Measurement) {
     const api = await simGet<{ ok: boolean } & Partial<ScopeState>>("/api/instruments/scope").catch(() => null);
     if (api?.ok) out.api = api as Record<string, unknown>;
   }
-  if (camOn("scope") && aiVision()) {
-    try {
-      const shot = await captureCamera("scope");
-      out.image = shot.image;
-      out.vision = (await aiPost<{ reading: ScopeReading }>("/api/ai/read", { instrument: "scope", image: shot.image })).reading;
-    } catch (e) {
-      if (!(e instanceof AiOffline)) log("warn", `Scope vision: ${(e as Error).message}`);
-    }
-  }
+  // no scope camera: the scope is read through its interface (SCPI / sim)
   patch(m.id, { scope: out });
   const vv = out.vision;
   const am = (out.api as { measure?: ScopeState["measure"] } | undefined)?.measure;
@@ -672,6 +611,23 @@ async function readScope(m: Measurement) {
     `Scope ${m.id}: camera ${vv?.readable ? `${vv.waveform} f=${fmt(vv.freq_hz, "Hz")} duty=${fmt(vv.duty_pct, "%")} mean=${fmt(vv.vavg, "V")}` : "–"} · interface ${am ? `f=${fmt(am.freq, "Hz")} duty=${am.duty != null ? fmt(am.duty * 100, "%") : "?"} mean=${fmt(am.vavg, "V")} pk-pk=${fmt(am.vpp, "V")}` : "–"}`,
     out.image,
   );
+}
+
+/** Quick Test "point at X": one probe touches the point, holds, lifts. The other arm yields if it is in the way. */
+async function pointAt(p: ProbePoint, role: "signal" | "reference", holdS: number) {
+  const arm = armFor(role);
+  const what = role === "signal" ? "red probe" : "black probe";
+  // a probe still sitting from a measurement must come up first
+  if (role === "signal") await liftSignal();
+  else await liftReference();
+  log("info", `${what} points at ${p.id} ${p.label}`);
+  await probeArm(arm, p.id, undefined, true, what);
+  try {
+    const end = Date.now() + holdS * 1000;
+    while (Date.now() < end && !stopFlag) await sleep(100);
+  } finally {
+    await skill("retract", { arm });
+  }
 }
 
 async function liftSignal() {
@@ -703,14 +659,18 @@ async function runStep(step: Step, plan: Plan) {
       return;
     case "locate_point":
       return locatePoint(needP());
-    case "refine_point":
-      return refinePoint(needP());
     case "setup_instruments":
       return setupInstruments(needM());
     case "place_reference":
       return placeReference(needM());
     case "probe_signal":
       return probeSignal(needM());
+    case "point_at": {
+      const q = needP();
+      const role = step.arm === "follower" ? "reference" : "signal";
+      const hold = (plan.pointings ?? []).find((x) => x.point_id === q.id && (x.probe === "black") === (role === "reference"))?.hold_s ?? 2;
+      return pointAt(q, role, hold);
+    }
     case "verify_contact":
       return verifyContact(needM());
     case "read_instruments":
@@ -730,10 +690,13 @@ export function compileSteps(plan: PlanAI): Step[] {
   const st = (skill: Step["skill"], o: Partial<Step> = {}): Step => ({ skill, arm: null, measurement_id: null, point_id: null, note: "", ...o });
   const pts = new Map(plan.points.map((p) => [p.id, p]));
   const used: string[] = [];
-  for (const m of plan.measurements) for (const id of [m.signal_point, ...m.reference_points]) if (pts.has(id) && !used.includes(id)) used.push(id);
-  const steps: Step[] = [st("locate_pcb", { note: "overview cam: fixture markers + board" })];
+  const pointings = (plan.pointings ?? []).filter((x) => pts.has(x.point_id));
+  for (const id of [...pointings.map((x) => x.point_id), ...plan.measurements.flatMap((m) => [m.signal_point, ...m.reference_points])])
+    if (pts.has(id) && !used.includes(id)) used.push(id);
+  const steps: Step[] = [st("locate_pcb", { note: "top cam: fixture markers + board" })];
   for (const id of used) steps.push(st("locate_point", { point_id: id, note: pts.get(id)!.label }));
-  for (const id of used) steps.push(st("refine_point", { point_id: id, arm: "follower", note: "gripper-cam close-up" }));
+  for (const x of pointings)
+    steps.push(st("point_at", { point_id: x.point_id, arm: x.probe === "black" ? "follower" : "leader", note: `${x.probe} probe → ${pts.get(x.point_id)!.label} · ${x.hold_s} s` }));
   for (const m of plan.measurements) {
     const mid = m.id;
     const kind = m.signal_kind === "waveform" ? "waveform" : m.signal_kind === "switching" ? "switching (DMM over time)" : "DC level";
@@ -752,12 +715,12 @@ export function compileSteps(plan: PlanAI): Step[] {
 
 /** What a skill does, in plain words (HUD, procedure list). */
 export const SKILL_TEXT: Record<Step["skill"], string> = {
-  locate_pcb: "Finding the board with the overview camera",
+  locate_pcb: "Finding the board with the top camera",
   locate_point: "Finding the probe point",
-  refine_point: "Close-up with the gripper camera",
   setup_instruments: "Setting up the instruments",
   place_reference: "Black probe onto ground",
   probe_signal: "Red probe onto the signal",
+  point_at: "Pointing at it with one probe",
   verify_contact: "Checking the contact",
   read_instruments: "Reading the instruments",
   lift_signal: "Lifting the red probe",
@@ -923,7 +886,7 @@ interface QuickCheck {
   expectation: Expectation;
 }
 
-export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number }; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
+export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number; relay?: number }; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
   const st = useBench.getState();
   if (st.planning || st.running || st.benchSwitching) return;
   demoMode = Boolean(opts.demo);
@@ -940,12 +903,29 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; v
       source = "quick";
     } else if (fromSpec && dut?.spec.checks.length) {
       // The board maps named nets to labeled terminals. The firmware cannot change the acceptance criteria.
-      ai = fallbackPlan("", { fromSpec: true, interval: opts.verification?.interval, visual: !groundTruth() });
+      ai = fallbackPlan("", { fromSpec: true, interval: opts.verification?.interval, relay: opts.verification?.relay, visual: !groundTruth() });
       source = opts.verification ? "verification" : "spec";
     } else if (groundTruth()) {
       log("info", isSim() ? "Sim ground-truth mode: plan from the board netlist" : "Real run without cameras: plan + pin positions from the twin's board model");
       ai = fallbackPlan(prompt, { fromSpec });
       source = "netlist";
+      // The keyword planner did not understand the request: ask the AI, then pin its points to the board model's pads.
+      if (!ai.measurements.length && !ai.pointings?.length && prompt.trim() && st.aiConfigured) {
+        log("ai", "Planning the request with the AI (board model terminals)…");
+        const pads = st.scene!.board.pads.map((x) => `${x.label} (${x.ref}, net ${x.net})`).join("; ");
+        const aiPlan = (
+          await aiPost<{ plan: PlanAI }>("/api/ai/plan", {
+            prompt: `${prompt}\n\nTerminals on this board (use these exact labels in point labels and target queries): ${pads}`,
+            photo: st.photo,
+            top_view: null,
+            from_spec: false,
+            dut: dut ? dutForPlanner(dut) : null,
+            bench: benchCaps(),
+          })
+        ).plan;
+        ai = snapToPads(aiPlan);
+        source = "ai";
+      }
     } else
       try {
         let pcb = st.pcb;
@@ -977,7 +957,7 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; v
     useBench.setState({ plan, planSource: source, lint: notes, stepStatus: plan.steps.map(() => "pending") });
     const nf = notes.filter((n) => n.level === "fixed").length,
       nw = notes.filter((n) => n.level === "warn").length;
-    log(nw ? "warn" : "ok", `Plan: ${plan.measurements.length} measurements on ${plan.points.length} points, ${plan.steps.length} steps · plan check: ${nf} fixed, ${nw} warning${nw === 1 ? "" : "s"}`);
+    log(nw ? "warn" : "ok", `Plan: ${plan.measurements.length} measurements${plan.pointings?.length ? ` + ${plan.pointings.length} pointing${plan.pointings.length > 1 ? "s" : ""}` : ""} on ${plan.points.length} points, ${plan.steps.length} steps · plan check: ${nf} fixed, ${nw} warning${nw === 1 ? "" : "s"}`);
     return plan;
   } catch (e) {
     log("error", `Planning failed: ${(e as Error).message}`);
@@ -993,7 +973,7 @@ export function editPlan(change: (p: PlanAI) => PlanAI) {
   const { steps: _steps, ...cur } = st.plan;
   void _steps;
   const next = change(cur);
-  const used = new Set(next.measurements.flatMap((m) => [m.signal_point, ...m.reference_points]));
+  const used = new Set([...next.measurements.flatMap((m) => [m.signal_point, ...m.reference_points]), ...(next.pointings ?? []).map((x) => x.point_id)]);
   const ai: PlanAI = { ...next, points: next.points.filter((p) => used.has(p.id)) };
   const plan: Plan = { ...ai, steps: compileSteps(ai) };
   const ids = new Set(plan.measurements.map((m) => m.id));
@@ -1034,6 +1014,7 @@ export async function runPlan(opts: { demo?: boolean; report?: boolean; reuseMet
   reuseMeterSetup = Boolean(opts.reuseMeterSetup);
   refOn = null;
   sigDown = false;
+  sigFirst = null;
   useBench.setState({ running: true, runStartedAt: Date.now(), report: null, results: {}, stepStatus: plan.steps.map(() => "pending"), currentStep: -1 });
   const failed = new Set<string>();
   for (let i = 0; i < plan.steps.length; i++) {
@@ -1076,6 +1057,10 @@ export async function runPlan(opts: { demo?: boolean; report?: boolean; reuseMet
   }
   if (opts.report === false) {
     evaluate(plan, useBench.getState().results);
+    return;
+  }
+  if (!plan.measurements.length) {
+    log("ok", "Done (pointing only, nothing measured)");
     return;
   }
   await makeReport();
@@ -1133,16 +1118,36 @@ export async function stopRun() {
   await simPost("/api/halt").catch(() => undefined);
 }
 
+/** Ground-truth runs: give each AI point the [pad:id] of the board pad its label names (longest label wins, net as fallback). */
+function snapToPads(plan: PlanAI): PlanAI {
+  const pads = useBench.getState().scene!.board.pads;
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const points = plan.points.map((pt) => {
+    if (/\[pad:/.test(pt.target_query)) return pt;
+    const text = ` ${norm(`${pt.label} ${pt.target_query}`)} `;
+    const hits = pads.filter((x) => text.includes(` ${norm(x.label)} `) || text.includes(` ${norm(x.net)} `)).sort((a, c) => c.label.length - a.label.length);
+    const pad = hits.find((x) => isGroundNet(x.net) === pt.is_ground) ?? hits[0];
+    return pad ? { ...pt, target_query: `${pt.target_query} [pad:${pad.id}]` } : pt;
+  });
+  return { ...plan, points };
+}
+
 // ------------------------------------------------------------------------------------------ offline plan
 export const isGroundNet = (n: string | null) => ["GND", "AGND", "DGND", "PGND", "0V", "VSS"].includes((n ?? "").toUpperCase()) || (n ?? "").toUpperCase().startsWith("GND");
 const RELAY_WORDS = ["one", "two", "three"];
 
 /** Keyword plan using the sim's ground-truth netlist (demo without an OpenAI key, ground-truth mode). */
-export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?: boolean; interval?: number; quick?: QuickCheck } = {}): PlanAI {
+export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?: boolean; interval?: number; relay?: number; quick?: QuickCheck } = {}): PlanAI {
   const b = useBench.getState().scene?.board;
   if (!b) throw new Error("No board is loaded.");
   const dut = useBench.getState().dut;
-  const p = prompt.toLowerCase();
+  // German / spelled-out words the operator uses ("relais 2", "relay two", "ausgang 1")
+  const p = prompt
+    .toLowerCase()
+    .replace(/\brelais\b/g, "relay")
+    .replace(/\bausgang\b/g, "output")
+    .replace(/\beingang\b/g, "input")
+    .replace(/\b(relay|output|input|adc)\s*#?\s*(one|two|three)\b/g, (_m, w: string, n: string) => `${w} ${RELAY_WORDS.indexOf(n) + 1}`);
   type Pad = (typeof b.pads)[number];
   const points: ProbePoint[] = [];
   const ms: Measurement[] = [];
@@ -1153,8 +1158,9 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
     const id = `${ground ? "g" : "s"}${points.filter((x) => x.is_ground === ground).length + 1}`;
     const ordinal = Number(pad.id.split(".").at(-1));
     let query = `${pad.label} on ${pad.ref}`;
-    if (b.id === "automation_hat" && pad.net === "RELAY1_COM") {
-      query = "Center screw (COM) of the terminal block for relay 1. Read the RELAY 1 and COM markings. Target the center of the screw head.";
+    const relayCom = /^RELAY(\d)_COM$/.exec(pad.net)?.[1];
+    if (b.id === "automation_hat" && relayCom) {
+      query = `Center screw (COM) of the terminal block for relay ${relayCom}. Read the RELAY ${relayCom} and COM markings. Target the center of the screw head.`;
     } else if (b.id === "automation_hat" && ground) {
       query = pad.ref === "T1"
         ? `GND screw in the paired power GND terminals, ${ordinal === 10 ? "closer to" : "farther from"} the relay terminals. Target the screw head.`
@@ -1172,7 +1178,7 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
       .filter((o) => o.d > (pad.kind === "screw_terminal" ? 6.9 : 5))
       .sort((a, c) => {
         // The separated side-terminal ground gives the two Automation HAT wrists clearance.
-        if (pad.net === "RELAY1_COM") {
+        if (/^RELAY\d_COM$/.test(pad.net)) {
           const preference = Number(c.g.id === "T2.4") - Number(a.g.id === "T2.4");
           if (preference) return preference;
         }
@@ -1222,18 +1228,48 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
     const kind = quantity === "toggle_interval" ? "switching" : quantity === "frequency" ? "waveform" : "dc_level";
     push(pad, `${pad.label} (${pad.ref})`, "Measure the selected terminal against ground.", kind, [expectation]);
     if (!ms[0].reference_points.length) throw new Error("The selected terminal has no ground point with sufficient probe clearance.");
-    return { board_summary: b.name, assumptions: [], points, measurements: ms, safety_notes: [] };
+    return { board_summary: b.name, assumptions: [], points, measurements: ms, pointings: [], safety_notes: [] };
+  }
+
+  // 0) "point at the 5V pin / show me GND": one red probe touches the named pad(s), nothing else
+  if (/\b(point|show|touch|tap|where|zeig|wo)\b/.test(p) && !/\b(measure|check|volt|test)\b/.test(p)) {
+    const pointings: PlanAI["pointings"] = [];
+    // left arm (links) = follower = black probe; right arm (rechts) = leader = red probe
+    const black = /\b(black|left|links)\b/.test(p);
+    const word = (t: string) => t.length > 1 && new RegExp(`(^|[^a-z0-9])${t.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`).test(p);
+    const seen = new Set<string>();
+    // "relay 2" / "output 1": a terminal group by its name; relays default to COM unless NO/NC is named
+    for (const hit of p.matchAll(/\b(relay|output|input|adc)\s*(\d)\b/g)) {
+      const group = `${hit[1]} ${hit[2]}`;
+      const inGroup = b.pads.filter((x) => x.label.toLowerCase() === group || x.label.toLowerCase().startsWith(`${group} `));
+      const pad = inGroup.find((x) => / no$/i.test(x.label) && /\bno\b/.test(p)) ?? inGroup.find((x) => / nc$/i.test(x.label) && /\bnc\b/.test(p)) ?? inGroup.find((x) => /com$/i.test(x.label)) ?? inGroup[0];
+      if (!pad || seen.has(pad.net) || pointings.length >= 3) continue;
+      seen.add(pad.net);
+      pointings.push({ id: `p${pointings.length + 1}`, point_id: pointFor(pad, isGroundNet(pad.net)), probe: black ? "black" : "red", hold_s: 2, why: `Points at ${pad.label} (${pad.ref}).` });
+    }
+    for (const pad of b.pads) {
+      if (pointings.length >= 3 || seen.has(pad.net) || !(word(pad.label) || word(pad.net) || word(pad.id))) continue;
+      seen.add(pad.net);
+      const id = pointFor(pad, isGroundNet(pad.net));
+      pointings.push({ id: `p${pointings.length + 1}`, point_id: id, probe: black ? "black" : "red", hold_s: 2, why: `Points at ${pad.label} (${pad.ref}).` });
+    }
+    if (pointings.length)
+      return { board_summary: `${b.name} · sim netlist`, assumptions: [], points, measurements: [], pointings, safety_notes: [] };
   }
 
   // 1) program on the board + spec: one measurement per net named in the spec checks
   const relayN = /relay\s*#?\s*([123]|one|two|three)/.exec(p)?.[1];
   const relayIdx = relayN ? (/\d/.test(relayN) ? +relayN : RELAY_WORDS.indexOf(relayN) + 1) : null;
   const wantsSpec = opts.fromSpec || !p.trim() || /relay|switch|toggl|blink|firmware|program|spec|code/.test(p);
-  if (dut?.spec.checks.length && wantsSpec) {
-    const nets = [...new Set(dut.spec.checks.map((c) => c.net))].filter((n) => !relayIdx || !/RELAY\d/.test(n) || n.includes(`RELAY${relayIdx}`));
+  // Vibe on relay 2/3: same acceptance limits as the board's relay 1 spec, moved to that relay's terminals
+  const specChecks = (dut?.spec.checks ?? []).map((c) => opts.relay && opts.relay !== 1
+    ? { ...c, net: c.net.replace("RELAY1", `RELAY${opts.relay}`), label: c.label.replace("Relay 1", `Relay ${opts.relay}`) }
+    : c);
+  if (specChecks.length && wantsSpec) {
+    const nets = [...new Set(specChecks.map((c) => c.net))].filter((n) => !relayIdx || !/RELAY\d/.test(n) || n.includes(`RELAY${relayIdx}`));
     for (const net of nets) {
       const pad = b.pads.find((x) => x.net === net);
-      const cs = dut.spec.checks.filter((c) => c.net === net);
+      const cs = specChecks.filter((c) => c.net === net);
       if (!pad) {
         if (opts.fromSpec) throw new Error(`No probe point for spec net ${net}`);
         continue;
@@ -1271,13 +1307,14 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
     if (pad) add(pad, `Signal on pin ${pin}`, "signal check");
   }
   return {
-    board_summary: opts.fromSpec ? `${b.name} · ${opts.interval == null ? dut?.spec.text ?? "" : `Relay 1 toggles every ${opts.interval} s`}` : `${b.name} · sim netlist`,
+    board_summary: opts.fromSpec ? `${b.name} · ${opts.interval == null ? dut?.spec.text ?? "" : `Relay ${opts.relay ?? 1} toggles every ${opts.interval} s`}` : `${b.name} · sim netlist`,
     assumptions: [
       ...(opts.fromSpec ? dut?.setup ?? [] : []),
       opts.visual ? "The cameras locate named terminals on the physical board." : "The simulator supplies the coordinates of the named probe points.",
     ],
     points,
     measurements: ms,
+    pointings: [],
     safety_notes: [],
   };
 }

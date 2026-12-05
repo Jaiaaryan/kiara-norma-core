@@ -26,6 +26,7 @@ if str(PINPIPE) not in sys.path:   # flat modules (they also run as stand-alone 
     sys.path.insert(0, str(PINPIPE))
 
 DEFAULTS = {"hover_mm": 20.0, "press_mm": 1.0, "zoom": True}
+BASE_YAW_AXIS_URDF_Y = 0.042489   # = sim/pinpipe/elrobot_kinematics.py (that module needs scipy)
 
 
 def _pipeline_modules():
@@ -52,9 +53,51 @@ def fit_table_to_fixture(table: dict, fixture_cfg: dict) -> tuple[float, np.ndar
     return phi, shift, rms
 
 
+def twin_bases(cfg: dict) -> dict[str, dict]:
+    """Arm base poses for the twin from the pipeline's per-arm calibration (table_to_robot_<name>.json), so the
+    mirrored arms stand where the real ones are. Only numpy + json (works without the real-mode extras).
+    Pipeline robot frame = URDF frame turned -90 deg about z, origin on the base yaw axis (elrobot_kinematics.py)."""
+    import json  # noqa: PLC0415
+    rj = PINPIPE / "robots.json"
+    table_p = PINPIPE / "table_calibration.json"
+    if not rj.exists() or not table_p.exists():
+        return {}
+    by_serial = {e["usb_serial"]: n for n, e in json.loads(rj.read_text()).items()}
+    table = json.loads(table_p.read_text())
+    table["markers_mm"] = {int(k): v for k, v in table["markers_mm"].items()}
+    try:
+        phi, shift, _ = fit_table_to_fixture(table, cfg["fixture"])
+    except RuntimeError:
+        return {}
+    fx = cfg["fixture"]
+    fa = math.radians(fx.get("yaw_deg", 0.0))
+    out = {}
+    for a in cfg["arms"]:
+        robot = by_serial.get(str((a.get("hardware") or {}).get("bus") or ""))
+        p = PINPIPE / f"table_to_robot_{robot}.json"
+        if robot is None or not p.exists():
+            continue
+        cal = json.loads(p.read_text())
+        th, (bx, by, _bz) = cal["theta"], cal["translation"]
+        # robot origin and +x axis in table mm -> fixture mm -> world m
+        c, s_ = math.cos(th), math.sin(th)
+        org_t = np.array([c * -bx + s_ * -by, -s_ * -bx + c * -by]) * 1000
+        fwd_t = np.array([c, -s_])
+        R = np.array([[math.cos(phi), -math.sin(phi)], [math.sin(phi), math.cos(phi)]])
+        Rf = np.array([[math.cos(fa), -math.sin(fa)], [math.sin(fa), math.cos(fa)]])
+        org_w = np.asarray(fx["pos"][:2], float) + Rf @ ((R @ org_t + shift) / 1000)
+        fwd_w = Rf @ R @ fwd_t
+        urdf_w = org_w - fwd_w * BASE_YAW_AXIS_URDF_Y   # URDF origin sits 42.5 mm behind the yaw axis
+        yaw = math.degrees(math.atan2(fwd_w[1], fwd_w[0])) - 90.0   # URDF +y is the robot's forward
+        out[a["name"]] = {"base": [round(float(urdf_w[0]), 4), round(float(urdf_w[1]), 4), a["base"][2]],
+                          "yaw_deg": round((yaw + 180) % 360 - 180, 2), "robot": robot,
+                          "rms_mm": cal.get("rms_mm"), "time": cal.get("created")}
+    return out
+
+
 class PinPipeBridge:
     driver = "pinpipe"
-    SKILLS = ("probe", "retract", "home", "reseat", "check_pair")
+    SKILLS = ("probe", "retract", "home", "reseat", "check_pair", "move_joints", "move_relative")
 
     def __init__(self, cfg: dict, sim):
         self.cfg, self.sim = cfg, sim
@@ -82,6 +125,15 @@ class PinPipeBridge:
         """Board top above the plane the ArUco sheets lie on (the pipeline's table plane = fixture top)."""
         return (self.sim.meta["board"]["top_z"] - self.sim.meta["fixture"]["top_z"]) * 1000
 
+    def _photo_source(self, default: str) -> str:
+        """Same phone as the twin's top camera (Settings -> Top camera): its full-resolution photo endpoint."""
+        url = (((self.cfg.get("cameras") or {}).get("overview") or {}).get("real") or {}).get("url") or ""
+        if not url.startswith("http"):
+            return default
+        from urllib.parse import urlsplit  # noqa: PLC0415
+        u = urlsplit(url)
+        return f"{u.scheme}://{u.netloc}/photoaf.jpg"
+
     # ---------------------------------------------------------------- lifecycle
     def connect(self) -> dict[str, list[float]]:
         self.err = self.fault = None
@@ -101,7 +153,9 @@ class PinPipeBridge:
                     self.links[a["name"]] = robot
             if not self.links:
                 raise RuntimeError("; ".join(f"{n}: {w}" for n, w in self.skipped.items()) or "no arms configured")
-            self.pipe = pipeline.PinPipeline(list(self.links.values()))
+            self.pipe = pipeline.PinPipeline(list(self.links.values()), source=self._photo_source(pipeline.PHOTO_SOURCE))
+            by_robot = {self.pipe.arms[r].name: arm for arm, r in self.links.items()}
+            self.pipe.on_target = lambda robot, q: self.sim.set_ghost(by_robot.get(robot, robot), q)
             self.phi, self.shift, self.fit_rms = fit_table_to_fixture(self.pipe.table, self.cfg["fixture"])
             if self.fit_rms > 5.0:
                 raise RuntimeError(f"pin pipeline: its marker layout and the fixture's differ by {self.fit_rms:.1f} mm rms "
@@ -135,8 +189,13 @@ class PinPipeBridge:
         if self.sim.estop and not self._estop_seen:   # E-stop latched: stop a running pipeline move
             self.pipe.stop()
         self._estop_seen = bool(self.sim.estop)
-        meas = self.pipe.measured()
-        return {arm: meas[robot] for arm, robot in self.links.items() if robot in meas}
+        out = {}
+        for arm, robot in self.links.items():   # one arm failing to answer must not stop the other's mirror
+            try:
+                out[arm] = self.pipe.arms[robot].angles()
+            except Exception as e:  # noqa: BLE001
+                self.fault = f"{arm} ({robot}): {e}"
+        return out
 
     def torque_on(self, arm: str) -> bool:
         """False on purpose: the twin then mirrors the measured joints instead of commanding its own pose."""
@@ -223,8 +282,25 @@ class PinPipeBridge:
         return {"ok": True, "arm": arm}
 
     async def skill_home(self, arm: str) -> dict:
-        await self._call(self.pipe.home, self._robot(arm))
+        """The twin's home pose (bench yaml arms[].home, same URDF angles): lift first if the tip is low."""
+        robot = self._robot(arm)
+        q_home = next(a["home"] for a in self.cfg["arms"] if a["name"] == arm)
+        await self._call(self.pipe.move_to_angles, robot, q_home, lift_first=True, min_height_mm=15.0)
         return {"ok": True, "arm": arm}
+
+    async def skill_move_joints(self, arm: str, q: list[float]) -> dict:
+        res = await self._call(self.pipe.move_to_angles, self._robot(arm), q)
+        return {"ok": True, "arm": arm, "tip_height_mm": round(res["height_mm"], 1)}
+
+    async def skill_move_relative(self, arm: str, dx: float = 0, dy: float = 0, dz: float = 0, speed: float = 0.03) -> dict:
+        """Straight tip move by (dx, dy, dz) world metres; the needle keeps its direction."""
+        fa = math.radians(self.cfg["fixture"].get("yaw_deg", 0.0))
+        fdx = (math.cos(fa) * dx + math.sin(fa) * dy) * 1000    # world -> fixture mm (rotation only)
+        fdy = (-math.sin(fa) * dx + math.cos(fa) * dy) * 1000
+        c, s_ = math.cos(self.phi), math.sin(self.phi)          # fixture -> table (linear part of to_table)
+        tdx, tdy = c * fdx + s_ * fdy, -s_ * fdx + c * fdy
+        res = await self._call(self.pipe.jog_tip, self._robot(arm), tdx, tdy, dz * 1000)
+        return {"ok": True, "arm": arm, "tip_height_mm": round(res["height_mm"], 1)}
 
     async def skill_reseat(self, arm: str, dx_mm: float = 0.0, dy_mm: float = 0.0, lift_mm: float = 1.5) -> dict:
         """Lift, shift in the board plane (fixture mm directions) and set down again."""

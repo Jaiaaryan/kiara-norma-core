@@ -17,10 +17,11 @@ export function WikiPanel() {
       <section id="workflows" className="bench-page-section">
         <h2>Bench workflows</h2>
         <h3>Vibe</h3>
-        <p>Describe how often Relay 1 should toggle, then select <strong>Generate program</strong>. The supported interval is 0.75–3 seconds between transitions. A full on/off cycle takes twice that interval.</p>
+        <p>Describe which relay (1–3) should toggle and how often, then select <strong>Generate program</strong>. The code is checked on the twin, deployed to the Pi Zero over ssh (real mode) and verified by the robots. The supported interval is 0.75–3 seconds between transitions. A full on/off cycle takes twice that interval.</p>
         <p>Review the Python source and acceptance criteria. <strong>Run &amp; test in twin</strong> loads the program into the simulator. In Real robot mode, <strong>Upload to Pi, run &amp; test</strong> uploads the file and restarts the configured service over SSH. When the button says <strong>Deploy to Pi &amp; test</strong>, follow the operator dialog to copy and run the file.</p>
         <h3>Quick Test</h3>
-        <p>Choose a signal terminal, a measurement and at least one acceptance limit. The bench chooses a ground point and runs the measurement against the currently running program. Use <strong>Plan from a prompt or board specification</strong> to build a multi-step plan and review its expectations before running it.</p>
+        <p>Type what the robot should do and press <strong>Run</strong>. Keep it simple: <em>point at GND</em> or <em>show me the 5V pin</em> touches the point with one probe (red unless you say black), holds 2 s and lifts, with no reading. <em>Measure the 3.3 V rail</em> runs the two-probe measurement. The AI plans only what you asked for; <strong>Plan only</strong> lets you review it first.</p>
+        <p><strong>Define a measurement by hand</strong> picks a terminal and limits without the AI. <strong>Board, photo and specification</strong> compiles the program's acceptance criteria into a test.</p>
         <h3>Manual</h3>
         <p>Select an arm to jog its joints or tool. Click a point on the board in the twin to set a probe target. The panel also provides direct instrument controls and camera snapshots.</p>
       </section>
@@ -41,10 +42,11 @@ export function WikiPanel() {
         <ol className="list-decimal pl-5 space-y-2">
           <li>In Simulation, select the <strong>Hackathon</strong> bench. Match its arm bases, board height and marker positions to the physical fixture in <code>sim/config/hackathon.yaml</code>.</li>
           <li>Print the <a href="/venue/fixture-markers-80mm.pdf" target="_blank" rel="noreferrer">80 mm marker sheets from the NormaCore bench</a> at actual size. Verify the printed scale and record marker centers in the fixture frame.</li>
-          <li>Set the servo ports and joint calibration. Dry-run with clearance before probing. Snap each probe into the printed holder bolted to the motor-7 horn, needle down.</li>
-          <li>In <Link href="/settings#cameras">Settings → Cameras</Link>, assign the overview and meter USB feeds. Assign the wrist feed if fitted or disable gripper refinement. Use the overview at 1920 × 1080 when supported and verify its FOV.</li>
+          <li>Plug in the servo adapter: <code>./bench.sh start</code> also starts NormaCore Station. On a new machine, run Auto Calibrate once in Station&apos;s web UI. Stop the kiara console first: only one program may command an arm.</li>
+          <li>Connect and hold torque in <Link href="/settings#robot">Settings → Real robot</Link>, then teach the arm base poses in <Link href="/settings#armteach">Settings → Arm position</Link>. Snap each probe into the printed holder bolted to the motor-7 horn, needle down. Dry-run with clearance before probing.</li>
+          <li>The top camera is the only camera. Set its address in <Link href="/settings#topcam">Settings → Top camera</Link> and calibrate it on the checkerboard. Keep the multimeter display face-up in its view: the AI reads the meter from a crop of the top-camera frame.</li>
           <li>Install Pimoroni’s Python library on the Pi. To deploy over SSH, configure the key-based connection, file path and service restart command in the active bench profile.</li>
-          <li>Switch to <strong>Real robot</strong> after calibration. Start at low speed with the E-stop and physical power cutoff in reach.</li>
+          <li>Switch to <strong>Real robot</strong> after calibration. Start at low speed with the E-stop and physical power cutoff in reach. The real probes have no contact sensor yet: reaching the planned press depth counts as contact, and a floating meter reading means a miss.</li>
         </ol>
       </section>
 

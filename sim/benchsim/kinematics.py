@@ -158,8 +158,10 @@ class ArmKin:
         return np.clip(q, self.lo + 1e-3, self.hi - 1e-3)
 
     def ik(self, target: np.ndarray, axis: np.ndarray | None, seed: np.ndarray, iters: int = 250,
-           pos_tol: float = 3e-4, ang_tol_deg: float = 1.0, rest: np.ndarray | None = None) -> tuple[np.ndarray, float, float]:
+           pos_tol: float = 3e-4, ang_tol_deg: float = 1.0, rest: np.ndarray | None = None,
+           cone_deg: float = 0.0) -> tuple[np.ndarray, float, float]:
         """axis: desired tool z-axis direction in world (e.g. [0,0,-1] = pointing down), None = position only.
+        cone_deg: the tool axis may lie anywhere within this angle of `axis` (returned ae = angle beyond the cone).
         Damped least squares + nullspace pull. Gives up early on a seed that has stalled far from the goal
         (stuck on a joint limit) - most random seeds in solve() do, and they used to burn all 250 iterations."""
         m, d = self.pl.model, self.pl.data
@@ -191,8 +193,12 @@ class ArmKin:
                 R = d.site_xmat[self.tcp]   # row-major 3x3: column 2 = elements 2, 5, 8
                 z0, z1, z2 = float(R[2]), float(R[5]), float(R[8])
                 c0, c1, c2 = z1 * ax2 - z2 * ax1, z2 * ax0 - z0 * ax2, z0 * ax1 - z1 * ax0   # z x axis
-                ae = math.degrees(math.atan2(math.sqrt(c0 * c0 + c1 * c1 + c2 * c2), z0 * ax0 + z1 * ax1 + z2 * ax2))
-                e[3], e[4], e[5] = w_rot * c0, w_rot * c1, w_rot * c2
+                sn = math.sqrt(c0 * c0 + c1 * c1 + c2 * c2)
+                ae = math.degrees(math.atan2(sn, z0 * ax0 + z1 * ax1 + z2 * ax2))
+                # inside the cone the orientation is free; outside, pull back only to the rim
+                k = 1.0 if cone_deg <= 0 else 0.0 if ae <= cone_deg else 1.0 - cone_deg / ae
+                ae = max(0.0, ae - cone_deg)
+                e[3], e[4], e[5] = w_rot * k * c0, w_rot * k * c1, w_rot * k * c2
             else:
                 ae = 0.0
             if pe < pos_tol and ae < ang_tol_deg:
@@ -205,7 +211,7 @@ class ArmKin:
             mujoco.mj_jacSite(m, d, jacp, jacr if axis is not None else None, self.tcp)
             J[:3] = jacp[:, self.dadr]
             if axis is not None:
-                J[3:] = w_rot * jacr[:, self.dadr]
+                J[3:] = w_rot * jacr[:, self.dadr] if k > 0 else 0.0   # zero rows = orientation unconstrained
             # limit step size for stability
             n = float(np.linalg.norm(e))
             ev = e * (0.05 / n) if n > 0.05 else e
@@ -214,25 +220,25 @@ class ArmKin:
             # nullspace: toward rest + away from joint limits
             pull = rest - q
             if axis is not None:
-                pull[6] = 0.0   # roll about the probe axis is free: keep the seed's roll (camera side) instead
+                pull[6] = 0.0   # roll about the probe axis is free: keep the seed's roll (carrier side) instead
             dq_null = 0.05 * pull - 0.05 * ((q - mid) / span) ** 3
             dq += dq_null - Jpinv @ (J @ dq_null)
             q = self.clip(q + dq)
         return q, pe, ae
 
     def side_axis(self, q) -> np.ndarray:
-        """World direction of the gripper's +z side (where the wrist camera / carrier key sits)."""
+        """World direction of the gripper's +z side (where the carrier key sits)."""
         self.write(q)
         mujoco.mj_kinematics(self.pl.model, self.pl.data)
         return self.pl.data.xmat[self.gripper].reshape(3, 3)[:, 2].copy()
 
     def solve(self, target: np.ndarray, axis: np.ndarray | None, seeds: list[np.ndarray], others: dict[str, np.ndarray],
               allow: str = "none", rng: np.random.Generator | None = None, n_random: int = 12,
-              prefer: np.ndarray | None = None, side_pref: np.ndarray | None = None) -> IKResult:
+              prefer: np.ndarray | None = None, side_pref: np.ndarray | None = None, cone_deg: float = 0.0) -> IKResult:
         """side_pref: among collision-free solutions prefer the wrist roll whose +z side points this way."""
         rng = rng or np.random.default_rng(0)
         base = list(seeds)
-        # same arm pose, wrist rolled about the probe axis -> lets the camera/carrier turn away from obstacles
+        # same arm pose, wrist rolled about the probe axis -> lets the carrier turn away from obstacles
         rolled = []
         for s in base[:1]:
             for d in (math.pi / 2, -math.pi / 2, math.pi):
@@ -248,7 +254,7 @@ class ArmKin:
                 # seed + wrist rolls already gave a collision-free pose: skip the random restarts. Not with a
                 # side preference - there a random seed can find a better wrist posture (keeps the arms apart)
                 break
-            q, pe, ae = self.ik(target, axis, s)
+            q, pe, ae = self.ik(target, axis, s, cone_deg=cone_deg)
             if pe > 1e-3 or ae > 2.0:
                 continue
             self.pl.set_all(others)
@@ -291,6 +297,8 @@ def tilted_axes(base_xy: np.ndarray, target_xy: np.ndarray, max_tilt_deg: float,
         if dirs and np.linalg.norm(a + dirs[0]) > 1e-6:
             dirs.append((a + dirs[0]) / np.linalg.norm(a + dirs[0]))
         dirs.append(a)
+    if np.linalg.norm(v) > 1e-6:
+        dirs.append(-v / np.linalg.norm(v))   # last resort: wrist away from its own base (targets close to the base)
     if not dirs or max_tilt_deg <= 0:
         return out
     for k in range(1, steps + 1):

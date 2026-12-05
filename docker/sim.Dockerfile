@@ -3,6 +3,8 @@ FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.12.6 /uv /uvx /bin/
 ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONUNBUFFERED=1
 WORKDIR /app/sim
+# Vibe deploys programs to the Pi Zero over ssh (sshpass for the password-only Pi account)
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-client sshpass && rm -rf /var/lib/apt/lists/*
 # "hardware" = Feetech servo SDK + pyserial for real mode (USB servo adapters)
 ARG SIM_EXTRAS="hardware"
 COPY sim/pyproject.toml sim/uv.lock ./

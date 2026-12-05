@@ -140,7 +140,7 @@ class Skills:
         return {"ok": True, "arm": arm, "tcp": tcp.round(4).tolist(), "elapsed_s": round(dt, 2)}
 
     async def probe(self, arm: str, x: float, y: float, frame: str = "fixture", label: str = "",
-                    auto_yield: bool = True, height_mm: float = 0.0, lean: bool = False,
+                    auto_yield: bool = True, height_mm: float = 0.0,
                     away_from: list[float] | None = None) -> dict:
         """Approach above (x,y), guarded descent along the probe axis until contact, press, hold.
 
@@ -148,11 +148,10 @@ class Skills:
         auto_yield: if the other (idle) arm blocks every approach, retract + home it and retry once.
         height_mm: expected feature height above the board top (header pin ~8.5, test loop ~5, pad 0).
                    The probe axis is aimed through that point.
-        lean: prefer more tilt for jaw-held probes so the two wrists stay apart. Horn-mounted probes try
-              smaller tilts first and can still lean away from the other point when needed.
+        away_from: the other probe's point (same frame): as a last resort the probe may lean away from it.
         """
         try:
-            return await self._probe(arm, x, y, frame, label, height_mm, lean, away_from)
+            return await self._probe(arm, x, y, frame, label, height_mm, away_from)
         except SkillError as e:
             # never move an arm that is holding a contact (e.g. the ground probe during a measurement)
             blockers = [o for o in self.sim.ctrl if o != arm and f"{o}/" in str(e) and not self.sim.ctrl[o].traj
@@ -166,11 +165,11 @@ class Skills:
                 except SkillError:
                     pass
                 await self.home(o)
-            res = await self._probe(arm, x, y, frame, label, height_mm, lean, away_from)
+            res = await self._probe(arm, x, y, frame, label, height_mm, away_from)
             res["yielded"] = blockers
             return res
 
-    def _plan_probe(self, arm: str, xy: np.ndarray, height_mm: float, lean: bool, q0: np.ndarray,
+    def _plan_probe(self, arm: str, xy: np.ndarray, height_mm: float, q0: np.ndarray,
                     others: dict[str, np.ndarray], away_xy: np.ndarray | None = None) -> dict:
         """Pure planning (no motion): approach pose + guarded descent line for probing world point xy."""
         ak = self._arm(arm)
@@ -181,86 +180,93 @@ class Skills:
         h = m["keepout_height"] + m["approach_clearance"]
         errors = []
         holder = self.sim.cfg["gripper"].get("style") == "holder"
-        axes = tilted_axes(base_xy, xy, m["max_tilt_deg"], away_xy=away_xy)
-        # Try near-vertical approaches first with the long horn-mounted probes.
-        if lean and not holder:
-            axes = sorted(axes, key=lambda a: -a[2])   # stable: base-side lean before lean-away at each tilt
+        cone = m["max_tilt_deg"]
+        down = np.array([0.0, 0.0, -1.0])
+        # Probe axis = anything inside a `cone` around straight down: straight down if it fits, else let the
+        # IK pick the axis freely inside the cone, else a few fixed directions on the cone rim.
+        cands = [(down, 0.0), (down, max(0.0, cone - 1.0))] + \
+            [(a, 0.0) for a in tilted_axes(base_xy, xy, cone, steps=1, away_xy=away_xy)[1:]]
         side_pref = None
         if not holder:
-            # Turn a jaw-held carrier's camera/key side away from the other arm's work zone.
+            # Turn a jaw-held carrier's key side away from the other arm's work zone.
             out = np.r_[(base_xy - xy) / (np.linalg.norm(base_xy - xy) + 1e-9), 0.8]
             side_pref = out / np.linalg.norm(out)
         # With the long probe, limit travel to the expected feature height plus overtravel.
         plunge = m["overtravel"] + (0.0 if holder else c[2] - top)
         comp = self.sim.cfg["gripper"]["compliance"]
         f_probe = comp["preload_n"] + comp["rate_n_per_mm"] * (comp["switch_at"] + comp["press"]) * 1000
-        for ax in axes:
-            cos_t = -ax[2]
-            tilt = math.degrees(math.acos(cos_t))
+        for ax0, cone_deg in cands:
             with self.sim.plan_lock:
-                # 1) approach pose for the nominal point (cheap reject of infeasible directions)
-                r = ak.solve(c - ax * (h / cos_t), ax, [q0], others, allow="none", n_random=6, side_pref=side_pref)
+                # 1) approach pose above the point; with a cone the IK also chooses the axis
+                r = ak.solve(c - ax0 * (h / -ax0[2]), ax0, [q0], others, allow="none", n_random=6,
+                             side_pref=side_pref, cone_deg=cone_deg)
+                label = "cone" if cone_deg else f"{math.degrees(math.acos(-ax0[2])):.0f}deg"
                 if not r.ok:
-                    errors.append(f"tilt {tilt:.0f}deg: approach {r.collision[:1]}")
+                    errors.append(f"{label}: approach {r.collision[:1]}")
                     continue
-                # 2) the servos are springs: under the probe force the arm sags
-                # the tip sticks where it lands (needle bites), the arm bends around it: no sideways aim-off,
-                # but the arm also gives way along the probe -> press further by that amount
-                dfl = ak.deflection(r.q, -ax * f_probe, m["servo_kp"])
-                c_aim = c.copy()
-                axial = abs(float(ax @ dfl))
-                approach = c_aim - ax * (h / cos_t)
-                end = c_aim + ax * (plunge / cos_t)
+                ax = ak.fk(r.q)[1][:, 2].copy()
+                if math.degrees(math.acos(min(1.0, -ax[2]))) > cone + 1.0:
+                    errors.append(f"{label}: axis outside the cone")
+                    continue
+                cos_t = -ax[2]
+                tilt = math.degrees(math.acos(min(1.0, cos_t)))
+                # 2) re-aim the approach so the descent line along that axis goes through the point
+                approach = c - ax * (h / cos_t)
+                end = c + ax * (plunge / cos_t)
                 r2 = ak.solve(approach, ax, [r.q], others, allow="none", n_random=0, side_pref=side_pref)
-                if r2.ok:
-                    r = r2
-                else:
-                    c_aim, axial = c, 0.0
-                    approach = c - ax * (h / cos_t)
-                    end = c + ax * (plunge / cos_t)
-                line, msg = cartesian_line(ak, r.q, end, ax, others, allow="probe")
+                if not r2.ok:
+                    errors.append(f"{label}: approach {r2.collision[:1]}")
+                    continue
+                line, msg = cartesian_line(ak, r2.q, end, ax, others, allow="probe")
                 if line is None and holder:
                     # Near the bases, the elbow posture picked at clearance height can fold into a
                     # link along the descent. Try the same line from a collision-free low pose.
-                    low = ak.solve(end, ax, [r.q, q0], others, allow="probe", n_random=6)
+                    low = ak.solve(end, ax, [r2.q, q0], others, allow="probe", n_random=6)
                     if low.ok:
                         back, _ = cartesian_line(ak, low.q, approach, ax, others, allow="probe")
                         if back is not None and not ak.in_collision(back[-1], others):
                             line = back[::-1]
-                            axial = abs(float(ax @ ak.deflection(line[0], -ax * f_probe, m["servo_kp"])))
                 if line is None:
-                    errors.append(f"tilt {tilt:.0f}deg: descent {msg}")
+                    errors.append(f"{label}: descent {msg}")
                     continue
-            return {"q_approach": line[0], "line": line, "approach": approach, "end": end, "axis": ax, "c_aim": c_aim,
-                    "info": {"tilt_deg": round(tilt, 1), "deflection_comp_mm": round(float(np.linalg.norm(c_aim - c)) * 1000, 2),
+                # servos are springs: the arm gives way along the probe (info only, the guard handles it)
+                axial = abs(float(ax @ ak.deflection(line[0], -ax * f_probe, m["servo_kp"])))
+            return {"q_approach": line[0], "line": line, "approach": approach, "end": end, "axis": ax, "c": c,
+                    "info": {"tilt_deg": round(tilt, 1),
                              "axial_comp_mm": round(axial * 1000, 2)}}
         raise SkillError("no feasible probe approach: " + "; ".join(errors[-3:]))
 
     async def check_pair(self, signal: dict, references: list[dict], frame: str = "fixture") -> dict:
-        """Planning only: which reference point lets BOTH probes reach (reference arm down first, then the
-        signal arm around it)? signal/references: {x, y, height_mm, id?}. Returns the first feasible reference."""
+        """Planning only: which reference point lets BOTH probes reach? signal/references: {x, y, height_mm, id?}.
+        Tries every reference with the black probe down first (red around it), then with the red probe first (black
+        around it): one arm can block the other's approach in one order but not in the reverse.
+        Returns the first feasible reference and order ("reference_first" | "signal_first")."""
         sig_arm, ref_arm = self.sim.role_arm["signal"], self.sim.role_arm["reference"]
         home = {a["name"]: np.array(a["home"]) for a in self.sim.cfg["arms"]}
         to_w = (lambda p: self.fixture_to_world(p["x"], p["y"])) if frame == "fixture" else (lambda p: np.array([p["x"], p["y"]]))
 
+        def pair(first: str, p1: dict, q1: np.ndarray, second: str, p2: dict) -> tuple[dict, dict]:
+            a = self._plan_probe(first, to_w(p1), p1.get("height_mm", 0.0), q1, {second: home[second]}, away_xy=to_w(p2))
+            # the first arm as it will stand: the guarded descent ends close to the end of its line (the needle
+            # compresses into the holder and the arm presses on), not at the first touch
+            b = self._plan_probe(second, to_w(p2), p2.get("height_mm", 0.0), home[second], {first: a["line"][-1]},
+                                 away_xy=to_w(p1))
+            return a, b
+
         def run():
             tried = []
-            for ref in references:
-                try:
-                    pr = self._plan_probe(ref_arm, to_w(ref), ref.get("height_mm", 0.0), True, self.sim.arm_q(ref_arm),
-                                          {sig_arm: home[sig_arm]}, away_xy=to_w(signal))
-                    # reference arm as it will stand: tip on the contact, not at the end of the overtravel line
-                    L_total = float(np.linalg.norm(pr["end"] - pr["approach"]))
-                    L_contact = (self.mot["keepout_height"] + self.mot["approach_clearance"]) / max(0.3, -pr["axis"][2])
-                    i = int(round(min(1.0, L_contact / max(L_total, 1e-6)) * (len(pr["line"]) - 1)))
-                    q_ref = pr["line"][i]
-                    ps = self._plan_probe(sig_arm, to_w(signal), signal.get("height_mm", 0.0), True, home[sig_arm],
-                                          {ref_arm: q_ref}, away_xy=to_w(ref))
-                    return {"ok": True, "reference": ref.get("id"), "tried": tried,
-                            "reference_tilt": pr["info"]["tilt_deg"], "signal_tilt": ps["info"]["tilt_deg"]}
-                except SkillError as e:
-                    tried.append({"id": ref.get("id"), "error": str(e)[:160]})
-            return {"ok": False, "reference": None, "tried": tried}
+            for order in ("reference_first", "signal_first"):
+                for ref in references:
+                    try:
+                        if order == "reference_first":
+                            pr, ps = pair(ref_arm, ref, self.sim.arm_q(ref_arm), sig_arm, signal)
+                        else:
+                            ps, pr = pair(sig_arm, signal, home[sig_arm], ref_arm, ref)
+                        return {"ok": True, "reference": ref.get("id"), "order": order, "tried": tried,
+                                "reference_tilt": pr["info"]["tilt_deg"], "signal_tilt": ps["info"]["tilt_deg"]}
+                    except SkillError as e:
+                        tried.append({"id": ref.get("id"), "order": order, "error": str(e)[:160]})
+            return {"ok": False, "reference": None, "order": None, "tried": tried}
 
         return await asyncio.to_thread(run)
 
@@ -289,7 +295,7 @@ class Skills:
             await self._run(arm, traj, label="hold force")
 
     async def _probe(self, arm: str, x: float, y: float, frame: str, label: str, height_mm: float = 0.0,
-                     lean: bool = False, away_from: list[float] | None = None) -> dict:
+                     away_from: list[float] | None = None) -> dict:
         m = self.mot
         to_w = (lambda a, b: self.fixture_to_world(a, b)) if frame == "fixture" else (lambda a, b: np.array([a, b], dtype=float))
         xy = to_w(x, y)
@@ -297,11 +303,11 @@ class Skills:
         top = self.sim.meta["board"]["top_z"]
 
         def plan():
-            pr = self._plan_probe(arm, xy, height_mm, lean, self.sim.arm_q(arm), self._others(arm), away_xy=away)
+            pr = self._plan_probe(arm, xy, height_mm, self.sim.arm_q(arm), self._others(arm), away_xy=away)
             traj_a, info = self._plan_to_q(arm, pr["q_approach"])
             # two-speed guarded descent: fast through free air, creep over the last `descent_slow_zone` before
             # the expected contact (the guard is armed the whole way, so an unexpectedly tall part still stops it)
-            L_contact = float(np.linalg.norm(pr["c_aim"] - pr["approach"]))
+            L_contact = float(np.linalg.norm(pr["c"] - pr["approach"]))
             traj_d = dense_path_trajectory(pr["line"], float(np.linalg.norm(pr["end"] - pr["approach"])), m["descent_speed"],
                                            fast_until=L_contact - m.get("descent_slow_zone", 0.006),
                                            v_fast=m.get("descent_fast_speed"))

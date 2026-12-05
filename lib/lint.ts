@@ -67,6 +67,14 @@ export function lintPlan(input: PlanAI, ctx: LintContext): { plan: PlanAI; notes
   }
   const byId = new Map(points.map((p) => [p.id, p]));
   const grounds = points.filter((p) => p.is_ground).map((p) => p.id);
+  // ---- pointings (one probe, no reading): the point must exist, hold 0.5-10 s
+  const pointings = (input.pointings ?? []).flatMap((x, i) => {
+    if (!byId.has(x.point_id)) {
+      warn(`Pointing ${x.id || i + 1} names an unknown point ${x.point_id}: dropped.`);
+      return [];
+    }
+    return [{ ...x, id: x.id || `p${i + 1}`, hold_s: Math.min(10, Math.max(0.5, Number.isFinite(x.hold_s) ? x.hold_s : 2)) }];
+  });
   if (!grounds.length && input.measurements.length) warn("The plan has no ground point: the black probe has nowhere to go.");
 
   // ---- measurements
@@ -187,13 +195,17 @@ export function lintPlan(input: PlanAI, ctx: LintContext): { plan: PlanAI; notes
   }
 
   // points nobody uses only cost time (locate + refine)
-  const used = new Set(measurements.flatMap((m) => [m.signal_point, ...m.reference_points]));
+  const used = new Set([...measurements.flatMap((m) => [m.signal_point, ...m.reference_points]), ...pointings.map((x) => x.point_id)]);
   const unused = points.filter((p) => !used.has(p.id));
-  if (unused.length && measurements.length) fixed(`Unused probe point${unused.length > 1 ? "s" : ""} ${unused.map((p) => p.id).join(", ")} removed.`);
-  const plan: PlanAI = { ...input, points: measurements.length ? points.filter((p) => used.has(p.id)) : points, measurements };
+  const any = measurements.length + pointings.length;
+  if (unused.length && any) fixed(`Unused probe point${unused.length > 1 ? "s" : ""} ${unused.map((p) => p.id).join(", ")} removed.`);
+  const plan: PlanAI = { ...input, points: any ? points.filter((p) => used.has(p.id)) : points, measurements, pointings };
 
-  if (!measurements.length) warn("The plan has no measurement. Rephrase the request or generate from the firmware and its spec.");
+  if (!any) warn("The plan has nothing to do. Rephrase the request (e.g. 'measure the 5 V rail' or 'point at GND').");
   if (!notes.some((n) => n.level !== "ok"))
-    notes.unshift({ level: "ok", msg: `Plan check passed: ${measurements.length} measurement${measurements.length === 1 ? "" : "s"}, each with a ground reference and tolerances.` });
+    notes.unshift({
+      level: "ok",
+      msg: `Plan check passed: ${[measurements.length && `${measurements.length} measurement${measurements.length === 1 ? "" : "s"} with ground reference and tolerances`, pointings.length && `${pointings.length} pointing${pointings.length === 1 ? "" : "s"}`].filter(Boolean).join(", ")}.`,
+    });
   return { plan, notes };
 }

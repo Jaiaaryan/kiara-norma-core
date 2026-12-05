@@ -68,6 +68,7 @@ class Simulator:
         self.running = False
         self.hw = None  # hardware bridge (real mode)
         self.events: list[dict] = []
+        self.ghost: dict[str, np.ndarray] = {}   # arm -> end pose of the motion it is running (shown as a shadow)
         self.load()
 
     # ------------------------------------------------------------------ setup
@@ -394,6 +395,7 @@ class Simulator:
                 self.log("warn", f"{arm}: trajectory start differs from current pose by "
                                  f"{np.max(np.abs(traj.q[0] - cur)):.3f} rad")
             c.traj = traj
+            self.ghost[arm] = np.asarray(traj.q[-1], dtype=float).copy()
             c.tau = 0.0
             c.end_tau = None
             c.guard = guard
@@ -404,6 +406,7 @@ class Simulator:
     def halt(self, arm: str | None = None):
         if self.hw is not None and hasattr(self.hw, "stop"):   # pin pipeline: stop its own running move
             self.hw.stop()
+        self.clear_ghost(arm)
         with self.lock:
             for c in self.ctrl.values():
                 if arm and c.name != arm:
@@ -487,14 +490,19 @@ class Simulator:
                     self.ctrl[a].hold = np.asarray(q)
         return list(meas)
 
-    def apply_arm_calibration(self):
+    def apply_holder_offset(self):
+        """Re-read the probe-holder mount offset (sim/config/holder_<bench>.json) and rebuild the scene."""
+        self.apply_arm_calibration(keys=("gripper",))
+        self.log("scene", f"probe holder mount offset {self.cfg['gripper'].get('mount_offset_deg', 0)} deg")
+
+    def apply_arm_calibration(self, keys=("arms",)):
         """Re-read the taught arm poses (sim/config/armcal_<bench>.json) and rebuild the scene; joints stay put."""
         fresh = load_bench(self.cfg["bench"]["id"])
         with self.lock:
             if any(c.traj is not None for c in self.ctrl.values()):
                 raise RuntimeError("wait for motion to stop")
             qs = {a: c.command().copy() for a, c in self.ctrl.items()}
-            self.cfg = {**self.cfg, "arms": fresh["arms"]}
+            self.cfg = {**self.cfg, **{k: fresh[k] for k in keys}}
             self.load()
             for a, q in qs.items():
                 c = self.ctrl[a]
@@ -508,7 +516,8 @@ class Simulator:
             if link is not None:
                 link.yaw_scale = float(a.get("yaw_scale", 1.0))
         self.sync_from_real()
-        self.log("scene", "arm base poses updated from the taught calibration")
+        if "arms" in keys:
+            self.log("scene", "arm base poses updated from the taught calibration")
 
     def _hw_sync(self):
         now = time.perf_counter()
@@ -652,8 +661,36 @@ class Simulator:
                 "bench": self.cfg["bench"]["id"], "dut": self.dut.state(self.data.time),
                 "board": {"id": self.board["id"], "pose": self.meta["board"]["pose"]}, "keepout": self.keepout,
                 "scene_version": self.scene_version, "events": self.events[-12:], "camera_source": self.camera_source,
-                "hardware": self.hw.status() if self.hw else None,
+                "hardware": self.hw.status() if self.hw else None, "ghost": self.ghost_state(),
             }
+
+    def set_ghost(self, arm: str, q) -> None:
+        if arm in self.ctrl:
+            self.ghost[arm] = np.asarray(q, dtype=float).copy()
+
+    def clear_ghost(self, arm: str | None = None) -> None:
+        if arm is None:
+            self.ghost.clear()
+        else:
+            self.ghost.pop(arm, None)
+
+    def ghost_state(self) -> dict:
+        """Body poses of each arm at the end of its current motion: {arm: {bodies, xpos, xquat}} (call under lock)."""
+        if not self.ghost:
+            return {}
+        gd = getattr(self, "_gdata", None)
+        if gd is None or gd.qpos.shape != self.data.qpos.shape:
+            gd = self._gdata = mujoco.MjData(self.model)
+        gd.qpos[:] = self.data.qpos
+        gd.mocap_pos[:], gd.mocap_quat[:] = self.data.mocap_pos, self.data.mocap_quat
+        for a, q in self.ghost.items():
+            gd.qpos[self.ctrl[a].qadr] = q
+        mujoco.mj_kinematics(self.model, gd)
+        out = {}
+        for a in self.ghost:
+            ids = [i for i in range(self.model.nbody) if (mujoco.mj_id2name(self.model, mujoco.mjtObj.mjOBJ_BODY, i) or "").startswith(f"{a}/")]
+            out[a] = {"bodies": ids, "xpos": np.round(gd.xpos[ids], 5).tolist(), "xquat": np.round(gd.xquat[ids], 5).tolist()}
+        return out
 
     def pose_frame(self) -> bytes:
         """Binary frame: [version, t, nbody] + xpos(nbody*3) + xquat(nbody*4) as float32."""

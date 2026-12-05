@@ -41,6 +41,8 @@ DESCENT_STEP_MM = 10.0       # Schrittweite beim senkrechten Absenken
 ARM_GAP_MM = 40.0            # so weit bleiben die Armglieder zweier Arme auseinander
 TOOL_GAP_MM = 8.0            # und so weit die beiden Werkzeuge (letztes Stück bis zur Spitze)
 DESCENT_SPEED = 0.2          # rad/s beim Absenken und Zurückziehen
+JOG_PATH_ERROR_MM = 1.0      # maximale Abweichung von der geraden Werkzeugbahn
+JOG_TRIM_RADIUS_MM = 9.0     # Korrekturen bleiben in Zielnähe
 
 
 class PipelineError(RuntimeError):
@@ -104,6 +106,7 @@ class PinPipeline:
         if not DEFAULT_TABLE.exists():
             raise PipelineError("table_calibration.json fehlt: zuerst calibrate_table.py ausführen")
         self.table = load_table(DEFAULT_TABLE)
+        self.on_target = None              # Rückruf (name, Winkel): Ziel der nächsten Teilfahrt (Twin zeigt es an)
         self.arms = {name: Arm(robots.resolve(name)) for name in robot_names}
         for arm in self.arms.values():
             if arm.cal.get("table_calibration_created") != self.table.get("created"):
@@ -169,9 +172,10 @@ class PinPipeline:
         return result
 
     # ------------------------------------------------------------ Planen
-    def _check_other_arms(self, arm: Arm, a, b) -> None:
+    def _check_other_arms(self, arm: Arm, a, b, others=None) -> None:
         """Bleibt der Arm auf dem Stück von a nach b von den anderen Armen weg?"""
-        others = [(o.name, o.skeleton(o.way[-1])) for o in self.arms.values() if o is not arm]
+        if others is None:
+            others = [(o.name, o.skeleton(o.way[-1])) for o in self.arms.values() if o is not arm]
         if not others:
             return
         a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
@@ -235,7 +239,16 @@ class PinPipeline:
                 "lowest_mm": lowest, "sideways_mm": sideways}
 
     # ------------------------------------------------------------ Fahren
+    def _announce(self, arm: Arm, angles) -> None:
+        if self.on_target is not None and len(angles):
+            try:
+                self.on_target(arm.name, np.asarray(angles, dtype=float))
+            except Exception:  # noqa: BLE001 - nur Anzeige
+                pass
+
     def _drive(self, arm: Arm, waypoints, speed) -> None:
+        if len(waypoints):
+            self._announce(arm, waypoints[-1])
         for angles in waypoints:
             if not arm.bus.move_joints(angles, speed=speed):
                 arm.way.append(arm.angles())
@@ -273,6 +286,8 @@ class PinPipeline:
             return
         back = arm.way[-arm.down - 1:-1][::-1]
         arm.down = 0
+        if back:
+            self._announce(arm, back[-1])
         for angles in back:
             if not arm.bus.move_joints(angles, speed=DESCENT_SPEED):
                 arm.way.append(arm.angles())
@@ -293,6 +308,7 @@ class PinPipeline:
             self._retract(arm)
             while len(arm.way) > 1:
                 target = arm.way[-2]
+                self._announce(arm, target)
                 self._check_other_arms(arm, arm.way[-1], target)
                 if not arm.bus.move_joints(target, speed=speed):
                     arm.way.append(arm.angles())
@@ -300,3 +316,122 @@ class PinPipeline:
                                         "der Arm hält seine Stellung")
                 arm.way.pop()
         return {"arm": name}
+
+    # ------------------------------------------------------------ Von Hand (Twin: Manual)
+    def _limits(self, arm: Arm):
+        lower = np.array([lim[0] for lim in arm.bus.JOINT_LIMITS]) + LIMIT_MARGIN
+        upper = np.array([lim[1] for lim in arm.bus.JOINT_LIMITS]) - LIMIT_MARGIN
+        return lower, upper
+
+    def move_to_angles(self, name: str, target, speed=None, lift_first: bool = False,
+                       min_height_mm: float = 2.0) -> dict:
+        """Gelenkfahrt zu target (rad, URDF). lift_first: steht die Spitze tief, erst gerade
+        anheben (wie bei der Anfahrt). Geprüft: Grenzen, Tischabstand der Spitze, anderer Arm."""
+        arm = self.arms[name]
+        with self.lock:
+            self._retract(arm)
+            lower, upper = self._limits(arm)
+            target = np.clip(np.asarray(target, dtype=float), lower, upper)
+            start = arm.angles()
+            path = [start]
+            if lift_first:
+                tip, axis = arm.model.fk(start)
+                if height_above_table(arm.cal, tip) < LOW_START_MM:
+                    raised = arm.model.ik(tip + [0.0, 0.0, START_LIFT_MM / 1000.0], direction=axis, seed=start)
+                    if raised.reachable:
+                        path.append(np.clip(raised.angles, lower, upper))
+            path.append(target)
+            checked = path[1:] if len(path) == 3 else path
+            tips = np.concatenate([tips_between(arm.model, a, b) for a, b in zip(checked[:-1], checked[1:])])
+            lowest = min(height_above_table(arm.cal, t) for t in tips)
+            ends = [height_above_table(arm.cal, arm.model.fk(q)[0]) for q in (checked[0], target)]
+            if lowest < min(min_height_mm, *ends) - 1.0:   # a jog may stay as low as it already is
+                raise PipelineError(f"{arm.name}: unterwegs käme die Spitze dem Tisch auf {lowest:.0f} mm nahe")
+            for a, b in zip(path[:-1], path[1:]):
+                self._check_other_arms(arm, a, b)
+            self._drive(arm, path[1:], speed)
+            arm.way, arm.down = [target], 0     # neue Ausgangshaltung
+            tip, _ = arm.model.fk(arm.angles())
+            return {"arm": name, "height_mm": height_above_table(arm.cal, tip)}
+
+    def _plan_jog(self, arm: Arm, q, d, others, step_mm: float, min_height_mm: float) -> list:
+        tip, axis = arm.model.fk(q)
+        x0, y0 = robot_to_table(arm.cal, tip[0], tip[1])
+        h0 = height_above_table(arm.cal, tip)
+        if h0 + d[2] < min_height_mm:
+            raise PipelineError(f"{arm.name}: die Spitze käme unter {min_height_mm:.0f} mm über den Tisch")
+        target = table_to_robot(arm.cal, x0 + d[0], y0 + d[1], h0 + d[2])
+        delta = target - tip
+        length_squared = float(delta @ delta)
+        floor = min(h0, min_height_mm)
+        if length_squared < 1e-12:
+            return []
+        lower, upper = self._limits(arm)
+        max_segments = max(1, math.ceil(np.linalg.norm(d) / step_mm))
+        n = 1
+        # A joint move ramps to a stop at its endpoint. Use as few endpoints as the tip path allows.
+        while True:
+            way, prev = [], q
+            for k in range(1, n + 1):
+                end = tip + (target - tip) * (k / n)
+                r = arm.model.ik(end, direction=axis, seed=prev)
+                turn = float(np.degrees(np.abs(r.angles - prev).max()))
+                if not r.reachable or turn > MAX_STEP_DEG or np.any(r.angles < lower) or np.any(r.angles > upper):
+                    break
+                tips = tips_between(arm.model, prev, r.angles)
+                progress = ((tips - tip) @ delta) / length_squared
+                nearest = tip + np.clip(progress, 0, 1)[:, None] * delta
+                if (np.max(np.linalg.norm(tips - nearest, axis=1)) * 1000 > JOG_PATH_ERROR_MM
+                        or any(height_above_table(arm.cal, p) < floor - 1e-6 for p in tips)):
+                    break
+                way.append(r.angles)
+                prev = r.angles
+            if len(way) == n:
+                for a, b in zip([q] + way[:-1], way):
+                    self._check_other_arms(arm, a, b, others)
+                return way
+            if n == max_segments:
+                raise PipelineError(f"{arm.name}: dorthin geht es nicht gerade weiter (Schritt {k} von {n})")
+            n = min(n * 2, max_segments)
+
+    def jog_tip(self, name: str, dx_mm: float, dy_mm: float, dz_mm: float, speed=None,
+                step_mm: float = 5.0, min_height_mm: float = 1.0) -> dict:
+        """Spitze gerade um (dx, dy, dz) verschieben (Tisch-mm, z = nach oben), Werkzeugrichtung bleibt."""
+        arm = self.arms[name]
+        d = np.array([dx_mm, dy_mm, dz_mm], dtype=float)
+        if not np.all(np.isfinite(d)):
+            raise PipelineError(f"{arm.name}: ungültiger Weg")
+        with self.lock:
+            if np.any(d):
+                arm.bus.begin_jog()
+            q = arm.angles()
+            if np.any(d):
+                others = [(o.name, o.skeleton(o.angles())) for o in self.arms.values() if o is not arm]
+                way = self._plan_jog(arm, q, d, others, step_mm, min_height_mm)
+                if way:
+                    self._announce(arm, way[-1])
+                    arm.down = 0
+                    try:
+                        for angles in way:
+                            target_tip, _ = arm.model.fk(angles)
+
+                            def can_trim(start, target):
+                                tips = tips_between(arm.model, start, target)
+                                if (np.max(np.linalg.norm(tips - target_tip, axis=1)) * 1000 > JOG_TRIM_RADIUS_MM
+                                        or any(height_above_table(arm.cal, p) < min_height_mm for p in tips)):
+                                    return False
+                                try:
+                                    self._check_other_arms(arm, start, target, others)
+                                except PipelineError:
+                                    return False
+                                return True
+
+                            if not arm.bus.move_joints(angles, speed=speed, jog=True, can_trim=can_trim):
+                                raise PipelineError(f"{arm.name}: nicht angekommen (blockiert oder abgebrochen); "
+                                                    "der Arm hält seine Stellung")
+                    finally:
+                        q = arm.angles()
+                        arm.way = [q]
+            tip, _ = arm.model.fk(q)
+            tx, ty = robot_to_table(arm.cal, tip[0], tip[1])
+            return {"arm": name, "tip_mm": [float(tx), float(ty)], "height_mm": height_above_table(arm.cal, tip)}

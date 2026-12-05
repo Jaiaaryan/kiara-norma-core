@@ -1,5 +1,5 @@
 "use client";
-// Settings: cameras (sim twin vs USB webcams), board placement (sim), instruments, AI, display.
+// Settings: top camera (sim twin vs real), board placement (sim), instruments, AI, display.
 import { useEffect, useState } from "react";
 import { CAMERA_ROLES, listVideoDevices, stopUsb } from "@/lib/cameras";
 import { getDut } from "@/lib/dut";
@@ -12,10 +12,7 @@ import { Btn, Group, Row, Section, Segmented } from "../kit";
 import { ArmTeach, RealRobot, TopCamUrl } from "./RobotSetup";
 
 const ROLE_INFO: Record<CameraRole, string> = {
-  overview: "sees the markers and the board · ArUco fixture + PCB localisation",
-  gripper: "on the follower gripper · close-up pin refinement",
-  scope: "webcam on the oscilloscope screen",
-  dmm: "webcam on the multimeter display (the only way to read a meter without an interface)",
+  overview: "the bench's only camera · ArUco fixture + PCB localisation, multimeter display crop",
 };
 
 function Cameras() {
@@ -32,10 +29,10 @@ function Cameras() {
     scan();
   }, []);
   return (
-    <Section label="Cameras" right={<Btn size="sm" onClick={scan}>Scan USB</Btn>}>
+    <Section label="Camera" right={<Btn size="sm" onClick={scan}>Scan USB</Btn>}>
       <p className="text-[11px] text-grey mt-0">
-        Simulation renders the twin&apos;s cameras (pose from <span className="text-yellow">sim/config/bench.yaml</span>). Real mode grabs the assigned USB webcam; set its vertical
-        FOV for the ArUco pose estimate.
+        One top camera on every bench. Simulation renders it in the twin (pose from the bench yaml). Real mode uses the IP webcam
+        (Top camera below) or, without one, the assigned USB webcam; set its vertical FOV for the ArUco pose estimate.
       </p>
       {err && <div className="text-red text-[11px] mb-2">{err}</div>}
       <div className="camera-settings-grid">{CAMERA_ROLES.filter((r) => !scene || r in scene.cameras).map((r) => {
@@ -155,7 +152,7 @@ function BoardSetup() {
           Randomise
         </Btn>
       </div>
-      <p className="text-[10px] text-grey mb-0">With vision enabled, the overview camera locates the fixture and board.</p>
+      <p className="text-[10px] text-grey mb-0">With vision enabled, the top camera locates the fixture and board.</p>
       {feedback && <p role="status" className={feedback.ok ? "text-green" : "text-red"}>{feedback.text}</p>}
     </Section>
   );
@@ -218,9 +215,6 @@ function AiCfg() {
         <input type="checkbox" className="check" checked={s.aiReadInSim} onChange={(e) => s.set({ aiReadInSim: e.target.checked })} /> read rendered displays with AI vision in sim
       </label>
       <label className="flex items-center gap-2 mt-1">
-        <input type="checkbox" className="check" checked={s.refinePins} onChange={(e) => s.set({ refinePins: e.target.checked })} /> refine pins with the gripper camera
-      </label>
-      <label className="flex items-center gap-2 mt-1">
         <input type="checkbox" className="check" checked={s.simGroundTruth} onChange={(e) => s.set({ simGroundTruth: e.target.checked })} /> sim: plan + pin positions from ground truth (test the robot
         without vision)
       </label>
@@ -249,6 +243,34 @@ function Display() {
           <input type="checkbox" className="check" checked={s.camPreviews} onChange={(e) => s.set({ camPreviews: e.target.checked })} /> live camera previews
         </label>
       </div>
+    </Section>
+  );
+}
+
+function ProbeHolder() {
+  const [deg, setDeg] = useState<number | null>(null);
+  const [roll, setRoll] = useState(0);
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    simGet<{ mount_offset_deg: number; roll_deg: number }>("/api/holder")
+      .then((r) => { setDeg(r.mount_offset_deg); setRoll(r.roll_deg); })
+      .catch(() => setMsg("sim server not reachable"));
+  }, []);
+  const apply = async () => {
+    if (deg === null) return;
+    const r = await simPost<{ ok: boolean; error?: string; mount_offset_deg?: number }>("/api/holder", { mount_offset_deg: deg });
+    setMsg(r.ok ? `applied: ${r.mount_offset_deg}°` : r.error ?? "failed");
+  };
+  return (
+    <Section label="Probe holder">
+      <div className="flex items-center gap-2">
+        <span>Mount offset on the motor-7 horn (both arms), °</span>
+        <input className="field w-20" type="number" step={5} value={deg ?? ""} aria-label="probe holder mount offset in degrees" onChange={(e) => setDeg(+e.target.value)} />
+        <Btn size="sm" onClick={apply} disabled={deg === null}>Apply</Btn>
+      </div>
+      <p className="text-[10px] text-grey mb-0">
+        Twin only: turns the holder about the motor-7 axis on top of its roll ({roll}°) and rebuilds the scene. Saved per bench. {msg && <span className="text-yellow">{msg}</span>}
+      </p>
     </Section>
   );
 }
@@ -360,14 +382,14 @@ function TopCam() {
       {msg && <div className="text-[11px] mt-1 text-yellow">{msg}</div>}
       <p className="text-[10px] text-grey mb-0">
         Calibrate with the 25 mm checkerboard clear (no board or arm on it) and the 80 mm ArUco sheets in view; only needed when the phone moved. A <span className="text-yellow">?</span> marker is
-        hidden and only estimated: recalibrate once it is visible. Overview tile: click <span className="text-yellow">twin / blend / real</span> to compare the twin with the camera.
+        hidden and only estimated: recalibrate once it is visible. Top cam tile: click <span className="text-yellow">twin / blend / real</span> to compare the twin with the camera.
       </p>
     </Section>
   );
 }
 
 const SECTIONS = [
-  ["cameras", "Cameras", Cameras],
+  ["cameras", "Camera", Cameras],
   ["topcam", "Top camera", TopCam],
   ["board", "Board setup", BoardSetup],
   ["instruments", "Instruments", InstrumentsCfg],
@@ -375,6 +397,7 @@ const SECTIONS = [
   ["display", "Display", Display],
   ["robot", "Real robot", RealRobot],
   ["armteach", "Arm position", ArmTeach],
+  ["holder", "Probe holder", ProbeHolder],
   ["hardware", "Robot hardware", Hardware],
 ] as const;
 

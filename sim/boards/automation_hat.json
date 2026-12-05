@@ -813,6 +813,36 @@
    "channel": "relay.one",
    "high": 5.08,
    "low": 0.0
+  },
+  "RELAY2_NO": {
+   "type": "dc",
+   "v": 5.08,
+   "noise": 0.004
+  },
+  "RELAY2_NC": {
+   "type": "dc",
+   "v": 0.0
+  },
+  "RELAY2_COM": {
+   "type": "dut",
+   "channel": "relay.two",
+   "high": 5.08,
+   "low": 0.0
+  },
+  "RELAY3_NO": {
+   "type": "dc",
+   "v": 5.08,
+   "noise": 0.004
+  },
+  "RELAY3_NC": {
+   "type": "dc",
+   "v": 0.0
+  },
+  "RELAY3_COM": {
+   "type": "dut",
+   "channel": "relay.three",
+   "high": 5.08,
+   "low": 0.0
   }
  },
  "dut": {

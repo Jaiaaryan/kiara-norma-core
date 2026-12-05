@@ -6,6 +6,7 @@ import { SIM_URL } from "@/lib/sim";
 
 const liveHeadings: Record<LoopPhase, string> = {
   idle: "Check *relay 1*",
+  code: "Write the *program*",
   deploy: "Load the *relay program*",
   plan: "Target interval *1 s*",
   probe: "Probe *relay 1*",

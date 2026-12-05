@@ -62,7 +62,7 @@ function Upload() {
         <div className="p-4 text-grey text-[12px]">
           <span className="text-yellow">+ Drop a PCB photo</span> or click to upload (optional).
           <br />
-          The overview camera image of the fixture is always used too.
+          The top camera image of the fixture is always used too.
         </div>
       )}
     </div>
@@ -89,8 +89,13 @@ function useSuggestions(): string[] {
     const pwm = Object.entries(board.nets).find(([n, sig]) => sig.type === "pwm" && sig.freq >= 5 && /^D\d+$/.test(n));
     if (pwm) out.push(`pwm signal on pin ${pwm[0].slice(1)}: frequency and duty cycle`);
   }
-  if (!out.length) out.push("measure all supply rails", "basic power-up check", "check vcc voltage");
-  return [...new Set(out)].slice(0, 5);
+  if (!out.length) out.push("measure all supply rails", "check vcc voltage");
+  // simple one-probe pointing
+  const gnd = board ? Object.keys(board.nets).find((n) => /^GND/i.test(n)) : null;
+  out.unshift(gnd ? `point at ${gnd}` : "point at GND");
+  const rail = board && Object.entries(board.nets).find(([n, sig]) => sig.type === "dc" && sig.v > 1 && /^(5V|5V0|3V3|VCC)$/i.test(n))?.[0];
+  if (rail) out.splice(1, 0, `show me the ${rail} pin`);
+  return [...new Set(out)].slice(0, 6);
 }
 
 // ------------------------------------------------------------------------------------------ plan view
@@ -183,7 +188,18 @@ function PlanView() {
             );
           })}
         </div>
-        {plan.measurements.length === 0 && <div className="text-[11px] text-grey">No measurement left. Generate a new plan.</div>}
+        {(plan.pointings ?? []).length > 0 && (
+          <div className="flex flex-col gap-1 mb-3">
+            {plan.pointings.map((x) => (
+              <div key={x.id} className="p-2 text-[11px]" style={{ border: "1px solid var(--line)", background: "#0e0e0e66" }}>
+                <span className="text-yellow">{x.id}</span> point at {label(x.point_id)} with the{" "}
+                <span style={{ color: x.probe === "red" ? "#ff6b5e" : undefined }} className={x.probe === "black" ? "text-grey" : ""}>● {x.probe}</span> probe · {x.hold_s} s
+                {x.why && <div className="text-grey mt-0.5">{x.why}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+        {plan.measurements.length === 0 && !(plan.pointings ?? []).length && <div className="text-[11px] text-grey">Nothing left to do. Generate a new plan.</div>}
         <div className="flex flex-col gap-2">
           {plan.measurements.map((m) => {
             const r = results[m.id];
@@ -299,7 +315,7 @@ function TestDefinition({ disabled }: { disabled: boolean }) {
   }
 
   return (
-    <Section label="Define a measurement" right={board && <span className="text-[11px] text-grey">{board.name}</span>}>
+    <Section label="Define a measurement by hand" right={board && <span className="text-[11px] text-grey">{board.name}</span>}>
       <form onSubmit={(event) => { event.preventDefault(); void runDefinedTest(); }}>
         <fieldset disabled={disabled} className="min-w-0 m-0 p-0 border-0 space-y-3">
           <div>
@@ -331,6 +347,47 @@ function TestDefinition({ disabled }: { disabled: boolean }) {
   );
 }
 
+/** Prompt -> AI plan -> run. Simple requests: "point at GND", "measure the 5 V rail". */
+function PromptTest({ busy }: { busy: boolean }) {
+  const prompt = useBench((s) => s.prompt);
+  const planning = useBench((s) => s.planning);
+  const suggestions = useSuggestions();
+  async function go(runIt: boolean) {
+    const plan = await generatePlan();
+    if (runIt && plan && (plan.measurements.length || plan.pointings?.length) && !useBench.getState().state?.estop) await runPlan();
+  }
+  return (
+    <Section label="What should the robot do?">
+      <form onSubmit={(e) => { e.preventDefault(); void go(true); }}>
+        <textarea
+          className="field"
+          rows={2}
+          value={prompt}
+          onChange={(e) => useBench.setState({ prompt: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              if (!busy && prompt.trim()) void go(true);
+            }
+          }}
+          placeholder="e.g. point at GND · show me the 5 V pin · measure the 3.3 V rail"
+        />
+        <div className="flex flex-wrap gap-1 mt-2">
+          {suggestions.map((x) => (
+            <button type="button" key={x} className="text-[10px] px-2 py-0.5 text-grey hover:text-black hover:bg-yellow" style={{ border: "1px solid var(--line)" }} onClick={() => useBench.setState({ prompt: x })}>
+              {x}
+            </button>
+          ))}
+        </div>
+        <div className="flex gap-2 mt-3">
+          <Btn type="submit" variant="cta" arrow disabled={busy || !prompt.trim()}>{planning ? "Planning…" : "Run"}</Btn>
+          <Btn type="button" variant="line" disabled={busy || !prompt.trim()} onClick={() => void go(false)}>Plan only</Btn>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
 export function HomePanel() {
   const prompt = useBench((s) => s.prompt);
   const plan = useBench((s) => s.planSource === "verification" ? null : s.plan);
@@ -353,17 +410,27 @@ export function HomePanel() {
   const busy = !connected || !mode || planning || running || reporting || switching || moving || Boolean(estop);
   return (
     <div>
-      <Title sub="Pick a signal and its acceptance limits. The bench chooses a ground point and measures the program already running.">
+      <Title sub="Say it in a few words: point at a pin with one probe, or measure a signal. The AI picks the points, the robot does the rest.">
         Quick <span className="text-yellow">Test</span>
       </Title>
 
-      <TestDefinition key={board} disabled={busy || (mode === "real" && !ai)} />
+      <PromptTest busy={busy} />
       {estop && <p className="text-yellow text-[11px]">Release the E-stop to run a test.</p>}
-      {mode === "real" && !ai && <p className="text-yellow text-[11px]">Configure OpenAI for physical camera readings.</p>}
       {testRunning && !loopRunning && <Btn variant="danger" className="mb-4" onClick={stopRun}>Stop test</Btn>}
+      <div className="text-[10px] text-grey mb-4">
+        {ai === false ? "No OpenAI key: the plan comes from the simulator's netlist (simulation only)." : "The AI picks points and expectations. The bench procedure is fixed and the plan is checked before it runs."}
+      </div>
+
+      <details className="wiki-topic mb-3">
+        <summary>Define a measurement by hand</summary>
+        <div>
+          <TestDefinition key={board} disabled={busy || (mode === "real" && !ai)} />
+          {mode === "real" && !ai && <p className="text-yellow text-[11px]">Configure OpenAI for physical camera readings.</p>}
+        </div>
+      </details>
 
       <details className="wiki-topic mb-5">
-        <summary>Plan from a prompt or board specification</summary>
+        <summary>Board, photo and specification</summary>
         <div>
           <Section label="Board">
             <div className="text-[12px] mb-2">{board ?? "No board yet"}</div>
@@ -393,30 +460,11 @@ export function HomePanel() {
             </details>
           </Section>
 
-          <Section label="Test request">
-            <textarea className="field" rows={2} value={prompt} onChange={(e) => useBench.setState({ prompt: e.target.value })} placeholder={dut ? "e.g. does relay 1 switch every second?" : "e.g. check the 5 V rail and the PWM on pin 7. Empty = basic power-up check."} />
-            <div className="flex flex-wrap gap-1 mt-2">
-              {suggestions.map((x) => (
-                <button key={x} className="text-[10px] px-2 py-0.5 text-grey hover:text-black hover:bg-yellow" style={{ border: "1px solid var(--line)" }} onClick={() => useBench.setState({ prompt: x })}>
-                  {x}
-                </button>
-              ))}
-            </div>
-          </Section>
-
-          <div className="flex gap-2 mb-2">
-            <Btn variant={dut && !prompt.trim() && !plan ? "line" : "cta"} arrow disabled={busy} onClick={() => generatePlan()}>
-              {planning ? "Planning…" : plan ? "Re-plan" : "Generate plan"}
-            </Btn>
-          </div>
-          <div className="text-[10px] text-grey">
-            {ai === false ? "No OpenAI key: the plan comes from the simulator's netlist (simulation only)." : "The AI picks points and expectations. The bench procedure is fixed and the plan is checked before it runs."}
-          </div>
         </div>
       </details>
 
       {plan && !running && (
-        <Btn className="mb-5" variant="line" arrow disabled={busy || plan.measurements.length === 0} onClick={() => runPlan()}>
+        <Btn className="mb-5" variant="line" arrow disabled={busy || (plan.measurements.length === 0 && !plan.pointings?.length)} onClick={() => runPlan()}>
           {hasResults ? "Run plan again" : "Run reviewed plan"}
         </Btn>
       )}

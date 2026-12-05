@@ -8,9 +8,6 @@ export const mjQuat = (q: Quat | number[]) => new THREE.Quaternion(q[1], q[2], q
 export const v3 = (p: Vec3 | number[]) => new THREE.Vector3(p[0], p[1], p[2]);
 export const deg = (d: number) => (d * Math.PI) / 180;
 
-/** Rotation about z (MuJoCo frames are z-up; the whole scene lives in a root group rotated -90deg about X). */
-export const yawQ = (deg_: number) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), deg(deg_));
-
 /** Three primitives are Y-up; this rotates Y onto Z (for cylinders/capsules along z). */
 export const Y_TO_Z: [number, number, number] = [Math.PI / 2, 0, 0];
 
@@ -36,10 +33,6 @@ export function smoothStl(url: string, g: THREE.BufferGeometry) {
     geomCache.set(url, out);
   }
   return out;
-}
-
-export function hexToRgb(hex: string) {
-  return new THREE.Color(hex);
 }
 
 /** Tiny deterministic PRNG (mulberry32). */

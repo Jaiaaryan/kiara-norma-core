@@ -27,7 +27,7 @@ superstructure:     # aluminium profile frame with power panel + shelf (visual +
   shelf: {z: 0.60, depth: 0.32}
   height: 1.25
 
-# Share the mounted arms, probe tools, fixture, wrist camera and motion settings with the first-floor rig.
+# Share the mounted arms, probe tools, fixture and motion settings with the first-floor rig.
 robot_setup: hackathon.yaml
 
 arm_hardware:       # physical connections belong to this bench
@@ -49,7 +49,7 @@ instruments:
   scope:
     model: "GW Instek GDS-1104B"   # 4ch 100 MHz DSO (from bench photos)
     kind: oscilloscope
-    pos: [0.06, 0.30]
+    pos: [0.06, 0.33]   # was 0.30, moved 30 mm back
     yaw_deg: 0
     size: [0.384, 0.127, 0.208]    # w, d, h (spec sheet)
     tilt_deg: 6                    # front feet tilt
@@ -79,28 +79,14 @@ cables:   # probe leads: one simulated cable jack -> route waypoints (on the tab
   - {name: dmm_patch_black, from: {adapter: black}, to: {instrument: dmm, jack: COM}, length: 0.62, radius: 0.0016, color: "#161616", static: true,
      route: [[0.063, 0.161, 0.011], [-0.321, 0.161, 0.011], [-0.321, 0.108, 0.023]]}
 
-cameras:   # sim: rendered by three.js | real: USB webcams (device picked per role in Settings)
-  overview:   # 45deg camera in front of the cell, sees the ArUco fixture -> PCB localisation
-    label: "Overview 45deg (front)"
+cameras:   # one camera only: the top cam (sim: rendered by three.js | real: USB webcam picked in Settings)
+  overview:   # top cam above the front of the cell, sees the ArUco fixture -> PCB localisation
+    label: "Top cam"
     pos: [0.0, -0.48, 0.50]
     look_at: [0.0, -0.05, 0.02]
     up: [0, 0, 1]
     fovy_deg: 40
     resolution: [1920, 1080]
-  scope:      # webcam hanging from the shelf front, looking at the oscilloscope screen (~43deg off-axis)
-    label: "Scope cam"
-    pos: [-0.01, 0.02, 0.40]
-    look_at: [-0.0225, 0.250, 0.1356]     # screen centre (instrument tilted back 6deg)
-    up: [0, 0, 1]
-    fovy_deg: 20
-    resolution: [1280, 720]
-  dmm:        # optional - use if a 4th webcam is available, otherwise read the DMM via SCPI
-    label: "Multimeter cam (optional)"
-    pos: [-0.42, -0.02, 0.36]
-    look_at: [-0.449, 0.122, 0.093]        # LCD centre (instrument tilted back 8deg)
-    up: [0, 0, 1]
-    fovy_deg: 16
-    resolution: [1280, 720]
 
 obstacles:   # other things on the bench (collision boxes + photoreal visuals in the web app)
   - {name: soldering_station, kind: soldering_station, pos: [-0.64, -0.02], yaw_deg: 20, size: [0.13, 0.16, 0.10]}

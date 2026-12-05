@@ -54,25 +54,29 @@ board:
   nudge_limit: 0.012
 
 dut:
-  ssh: null         # {host, user, path, restart} for key-based Pi deployment; null prompts the operator
+  # Pi Zero W "relay-pi" (Vibe deploys here over ssh; null = the operator copies the file). password_file: sshpass
+  # (docker mounts ~/.config/relay-pi). The program runs as the systemd unit below (installed at `path` with sudo).
+  ssh: {host: 192.168.1.41, user: relayadmin, password_file: ~/.config/relay-pi/ssh-password,
+        path: /opt/relay-cycle/relay.py, service: relay-cycle.service}
 
 arms:               # shared with the lab: both at the back edge of the baseboard, facing the HAT
   # Placement measured 2026-12-05 (bench photo + calibrated top cam): both arms on the back edge of the baseboard,
-  # facing the operator (-y), the EX330 between them. Teach the exact poses: Settings -> Arm position.
-  - name: follower      # RIGHT arm (seen from the operator), black probe
+  # facing the operator (-y), the EX330 between them. With real.driver pinpipe the base poses below are replaced by
+  # the pipeline's per-arm checkerboard calibration (sim/pinpipe/table_to_robot_<name>.json, benchsim/armcal.py).
+  - name: follower      # "links" in sim/pinpipe (left seen from the arms, +x), black probe on GND
     base: [0.095, 0.13, 0.016]
     yaw_deg: 180
     color: "#18181a"
     tool: probe_black
     home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
-    hardware: {bus: "5B3E090139", port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus = NormaCore Station bus serial
-  - name: leader        # LEFT arm, red probe
+    hardware: {bus: "5B3E090139", port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # bus = NormaCore Station bus serial
+  - name: leader        # "rechts" in sim/pinpipe (right seen from the arms, -x), red probe on the signal
     base: [-0.115, 0.12, 0.016]
     yaw_deg: 180
     color: "#18181a"
     tool: probe_red
     home: [0.0, -1.22, -0.37, 1.40, 0.0, -0.30, 0.05]   # probe holder rolled 180: needle straight down, tip ~16 cm high
-    hardware: {bus: "5B3D049434", port: /dev/ttyACM0, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # Station bus serial ("auto": the one other 12 V bus; null = twin only)
+    hardware: {bus: "5B3D049434", port: /dev/ttyACM1, servo_ids: [1, 2, 3, 4, 5, 6, 7]}   # Station bus serial ("auto": the one other 12 V bus; null = twin only)
 
 gripper:
   # Printed multimeter-probe holder (public/models/elrobot/Multimeter_Holder.stl, from print/multimeterholder.stl on
@@ -84,6 +88,8 @@ gripper:
   mesh: Multimeter_Holder
   horn_center: [0.0, 0.0, 9.7]
   roll_deg: 180          # holder turned about the motor-7 axis (horn pattern allows 90 deg steps); 180 = clip slants down
+  mount_offset_deg: -45  # extra twist of the holder on the horn (both arms), added to roll_deg; Settings -> Probe holder
+                         # overrides it per bench (sim/config/holder_<bench>.json)
   # probe inserted from the clip's upper end (STL [27.89, 13.45]), needle comes out of the lower end:
   bore_front: [16.89, 32.5, 9.7]    # centre of the clip face the needle side leaves from (STL mm)
   bore_dir: [-0.5, 0.866, 0.0]      # clip axis toward the needle: 60 deg off the motor-7 axis
@@ -105,10 +111,9 @@ tools:
     role: signal
     carrier: null
     handle_color: "#c41e1e"
-  probe_black:          # follower: black probe on GND + wrist camera
+  probe_black:          # follower: black probe on GND
     role: reference
     carrier: null
-    camera: true
     handle_color: "#161616"
 
 # Probe leads go straight into the multimeter: red -> V, black -> COM. A battery DMM floats, so the black probe
@@ -121,10 +126,10 @@ instruments:
     model: "Extech EX330"
     kind: handheld_dmm
     has_api: false               # no remote interface: the display is read by camera + AI
-    pos: [-0.010, 0.035, 0.016]  # on the baseboard between the arms, display toward the operator (top cam, 2026-12-05)
-    yaw_deg: 0
+    pos: [-0.036, 0.205, 0.016]  # between the arms, lying back with its top (NCV end) toward the operator, jacks toward
+    yaw_deg: 180                 # the robots (fitted to the live top cam, final setup 2026-12-05)
     size: [0.075, 0.040, 0.150]  # w, d, h with the orange holster
-    tilt_deg: 60                 # mostly face-up on the baseboard (top cam sees the whole face)
+    tilt_deg: 72                 # nearly face-up on the baseboard (top cam sees the whole face)
     screen: {center: [0.0, 0.112], size: [0.050, 0.026]}   # front-face coords (x from centre, z from bottom)
     jacks: {V: [0.021, 0.014], COM: [0.0, 0.014]}
     scpi: null
@@ -139,25 +144,23 @@ cameras:
     label: "Top cam (real: IP webcam)"
     real:
       url: http://192.168.1.192:8080/shot.jpg   # JPEG snapshot of the IP Webcam app
+      height_mm: 595                            # tape-measured lens height above the marker sheets: pins the focal
+                                                # length (straight down, f and height can't be told apart from one frame)
       hz: 3                                     # live board tracking rate
       source: twin                              # start-up camera source: twin (rendered) | real (top cam drives the twin)
       search_mm: [-170, 170, -150, 120]         # fixture area where the board can be
-    pos: [0.0, -0.305, 0.52]
-    look_at: [0.0, -0.06, 0.0]
+    pos: [0.016, -0.11, 0.611]
+    look_at: [0.016, -0.11, 0.0]
     up: [0, 0, 1]
     fovy_deg: 50
     resolution: [1920, 1080]
-  gripper:    # wrist camera on the follower (ElRobot camera mount)
-    label: "Wrist cam (follower)"
-    mount: {arm: follower, body: Gripper_Base_v1_1, pos: [0.0015, 0.100, 0.048], look_at: [0.0015, 0.180, 0.0], up: [0, 0, 1]}
-    fovy_deg: 58
-    resolution: [1280, 720]
-  # No multimeter camera: the meter lies in the top cam's view and is read from a crop of it
+  # The top cam is the only camera. The meter lies in its view and is read from a crop of it
   # (GET /api/topcam/dmm.jpg finds the orange holster).
 
 obstacles:
-  - {name: camera_pole, kind: camera_pole, pos: [0.0, -0.315], yaw_deg: 0, size: [0.035, 0.035, 0.52]}
-  - {name: camera_pole_base, kind: plate, pos: [0.0, -0.305], yaw_deg: 0, size: [0.12, 0.08, 0.006], color: "#111111"}
+  # final setup: pole clamped to the left edge of the baseboard (operator view), boom reaching over the sheets
+  - {name: camera_pole, kind: camera_pole, pos: [-0.33, -0.165], yaw_deg: 0, size: [0.035, 0.035, 0.66]}
+  - {name: camera_pole_base, kind: plate, pos: [-0.33, -0.165], yaw_deg: 0, size: [0.08, 0.12, 0.006], color: "#111111"}
 
 real:               # real mode (Bottom bar: sim | real). robot/ has the Station setup + calibration how-to.
   driver: pinpipe            # pinpipe: our own pipeline (sim/pinpipe): Claude finds the pin on the top-camera photo,
@@ -167,9 +170,9 @@ real:               # real mode (Bottom bar: sim | real). robot/ has the Station
                              # serial + sim/config/calibration.yaml (untested fallback)
   station_url: ws://127.0.0.1:8889/api   # env STATION_URL overrides (docker: ws://host.docker.internal:8889/api)
   speed: 1200                # servo goal speed (steps/s) / accel while streaming; capped at 1200 / 60 (robot/AGENTS.md)
-  accel: 60
+  accel: 40                  # gentler ramp (cap is 60)
   rate_hz: 30                # joint goals streamed to Station
-  vmax_scale: 0.5            # trajectories run at this fraction of motion.vmax/amax/jmax on the real arms
+  vmax_scale: 0.3            # trajectories run at this fraction of motion.vmax/amax/jmax on the real arms
 
 pinpipe:            # real.driver: pinpipe (sim/benchsim/pinpipe_bridge.py -> sim/pinpipe/pipeline.py)
   hover_mm: 20               # the tip first stops this far above the point, then goes straight down
@@ -188,5 +191,5 @@ motion:
   retract_speed: 0.08         # m/s back out along the probe axis
   servo_kp: 40
   overtravel: 0.003
-  max_tilt_deg: 28
+  max_tilt_deg: 10            # probe axis may lean up to this far from vertical (cone)
   safety_margin: 0.004

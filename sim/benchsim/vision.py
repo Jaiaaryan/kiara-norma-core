@@ -285,26 +285,3 @@ def snap_to_feature(image_id: str, x_mm: float, y_mm: float, radius_mm: float = 
     d, kind, cu, cv_, area = min(cands)
     return {"x_mm": round(s["x_min"] + cu / ppm, 2), "y_mm": round(s["y_max"] - cv_ / ppm, 2), "snapped": True,
             "kind": kind, "shift_mm": round(d, 2), "area_mm2": round(area, 2)}
-
-
-def rectify_with_pose(img: np.ndarray, fovy_deg: float, cam_pos_fx_mm: np.ndarray, R_cam_fx: np.ndarray,
-                      plane_z_mm: float, center_mm: tuple[float, float], size_mm: float, px_per_mm: float = 20.0) -> dict:
-    """Ortho view of a square region of the plane z=plane_z (fixture frame) from a camera with KNOWN pose
-    (gripper cam: pose from the twin's FK). R_cam_fx: columns = camera x(right), y(down), z(forward) in fixture frame.
-    """
-    h, w = img.shape[:2]
-    K = intrinsics(w, h, fovy_deg)
-    R = R_cam_fx.T                          # fixture -> camera
-    t = -R @ cam_pos_fx_mm
-    Hp = K @ np.column_stack([R[:, 0], R[:, 1], R[:, 2] * plane_z_mm + t])
-    half = size_mm / 2
-    x_min, y_max = center_mm[0] - half, center_mm[1] + half
-    n = int(round(size_mm * px_per_mm))
-    A = np.array([[1 / px_per_mm, 0, x_min], [0, -1 / px_per_mm, y_max], [0, 0, 1]])
-    rect = cv2.warpPerspective(img, Hp @ A, (n, n), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-                               borderMode=cv2.BORDER_CONSTANT, borderValue=(30, 30, 30))
-    image_id = uuid.uuid4().hex[:10]
-    _STORE[image_id] = {"img": rect, "ppm": px_per_mm, "x_min": x_min, "y_max": y_max, "t": time.time()}
-    _gc()
-    return {"image_id": image_id, "rectified": encode_image(rect), "px_per_mm": px_per_mm,
-            "extent_mm": {"x_min": x_min, "x_max": x_min + size_mm, "y_min": y_max - size_mm, "y_max": y_max}}

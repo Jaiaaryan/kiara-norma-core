@@ -7,12 +7,12 @@ import { z } from "zod";
 export const SKILLS = [
   "locate_pcb", // overview cam -> ArUco fixture pose -> rectified top view + board outline (updates planner keep-out)
   "locate_point", // vision: find a probe point on the rectified top view (coarse + zoom + snap)
-  "refine_point", // follower's gripper cam above the point -> high-res re-locate
   "setup_instruments", // DMM function + scope V/div, s/div, trigger for this measurement (auto via API or operator)
   "place_reference", // black probe (follower) onto a GND point from which the red probe can reach the signal
   "probe_signal", // red probe (leader) onto the signal point, leaning away from the black probe
+  "point_at", // ONE probe touches a point, holds a moment, lifts (Quick Test: "point at / show / touch X", no reading)
   "verify_contact", // both contact switches closed + readings not floating (50 Hz hum / DMM drift) -> reseat
-  "read_instruments", // autoset if clipped/untriggered, then read DMM + scope (camera + AI, API cross-check)
+  "read_instruments", // autoset if clipped/untriggered, then read DMM + scope (top-cam crop + AI, API cross-check)
   "lift_signal",
   "lift_reference",
   "home",
@@ -66,6 +66,16 @@ export const Measurement = z.object({
 });
 export type Measurement = z.infer<typeof Measurement>;
 
+/** One probe points at something: touch, hold, lift. No instruments, no ground probe. */
+export const Pointing = z.object({
+  id: z.string().describe("short id like p1, p2"),
+  point_id: z.string().describe("id of the point (in points) the probe touches"),
+  probe: z.enum(["red", "black"]).describe("which probe points: red (leader arm) unless the user asks for the black / other one"),
+  hold_s: z.number().describe("seconds the needle stays on the point, default 2"),
+  why: z.string().describe("one short sentence, e.g. 'shows the user where the 5 V pin is'"),
+});
+export type Pointing = z.infer<typeof Pointing>;
+
 export const Step = z.object({
   skill: z.enum(SKILLS),
   arm: z.enum(["leader", "follower"]).nullable(),
@@ -81,6 +91,7 @@ export const PlanAI = z.object({
   assumptions: z.array(z.string()),
   points: z.array(ProbePoint),
   measurements: z.array(Measurement),
+  pointings: z.array(Pointing).describe("one-probe touches without a reading ('point at', 'show me', 'touch', 'tap'). Empty unless asked."),
   safety_notes: z.array(z.string()),
 });
 export type PlanAI = z.infer<typeof PlanAI>;
