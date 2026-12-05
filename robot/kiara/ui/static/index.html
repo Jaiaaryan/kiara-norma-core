@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ElRobot Console</title>
+<style>
+  :root {
+    --bg: #f4f4f1; --panel: #ffffff; --ink: #1c1d1f; --muted: #6b6e73; --line: #e2e1dc;
+    --accent: #1f6f5c; --ok: #1f7a3d; --err: #b3261e; --run: #a86400; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121314; --panel: #1b1c1e; --ink: #e9e8e4; --muted: #9a9ca1; --line: #2c2e31;
+            --accent: #5cc5a7; --ok: #6fcf8a; --err: #ff8a80; --run: #f0b35a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 14px 20px 0; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .02em; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.live { background: var(--ok); }
+  nav { display: flex; gap: 4px; padding: 12px 20px 0; border-bottom: 1px solid var(--line); }
+  nav button { border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; background: none; padding: 8px 14px;
+    font-size: 13px; color: var(--muted); margin-bottom: -1px; }
+  nav button:hover { color: var(--ink); border-color: transparent; }
+  nav button.active { color: var(--ink); background: var(--panel); border-color: var(--line); font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(340px, 1fr); gap: 16px; padding: 16px 20px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  @media (min-width: 901px) { main > section.panel { position: sticky; top: 12px; } }  /* cameras stay while the steps scroll */
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+  .cams { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 600px) { .cams { grid-template-columns: 1fr; } }
+  .cam { position: relative; }
+  .cam small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+  .cam img { width: 100%; display: block; border-radius: 6px; background: #000; image-rendering: auto; aspect-ratio: 16/9; object-fit: contain; }
+  .cam .pin { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border: 2px solid #ff3b30; border-radius: 50%; pointer-events: none; display: none; }
+  /* a procedure tab shows only the camera it is about, large */
+  body[data-tab=teach] .cams, body[data-tab=calib] .cams, body[data-tab=drive] .cams { grid-template-columns: 1fr; }
+  body[data-tab=teach] #camwrist, body[data-tab=drive] #camwrist, body[data-tab=calib][data-cam=world] #camwrist, body[data-tab=calib][data-cam=wrist] #camworld { display: none; }
+  body[data-tab=calib] #viewopts { display: none; }
+  .page { display: none; } body[data-tab=operate] .page[data-page=operate], body[data-tab=teach] .page[data-page=teach],
+  body[data-tab=calib] .page[data-page=calib], body[data-tab=calls] .page[data-page=calls],
+  body[data-tab=drive] .page[data-page=drive] { display: grid; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: 12px; }
+  .row label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+  .readout { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+  .stack { display: grid; gap: 16px; align-content: start; }
+  table.kv { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+  table.kv td { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  table.kv td:first-child { color: var(--muted); width: 40%; }
+  .steps { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 8px; }
+  .steps div { text-align: center; font-family: var(--mono); font-size: 11px; padding: 4px 0; border: 1px solid var(--line); border-radius: 4px; }
+  .steps small { display: block; color: var(--muted); font-size: 10px; }
+  #calls { list-style: none; margin: 0; padding: 0; max-height: 75vh; overflow: auto; }
+  #calls li { border-bottom: 1px solid var(--line); padding: 8px 2px; }
+  #calls .head { display: flex; gap: 8px; align-items: baseline; }
+  #calls .tool { font-family: var(--mono); font-weight: 600; }
+  #calls .t, #calls .dur { color: var(--muted); font-size: 11px; font-family: var(--mono); }
+  #calls .dur { margin-left: auto; }
+  .badge { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; padding: 1px 6px; border-radius: 999px; border: 1px solid currentColor; }
+  .badge.ok { color: var(--ok); } .badge.error { color: var(--err); } .badge.running { color: var(--run); }
+  details { margin-top: 4px; } summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  pre { margin: 4px 0 0; font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
+  .empty { color: var(--muted); font-size: 13px; padding: 8px 2px; }
+  button, select, input[type=text], input[type=number] { font: inherit; font-size: 12px; color: var(--ink); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); } button:disabled { opacity: .5; cursor: default; }
+  button.done { border-color: var(--ok); color: var(--ok); } button.warn { color: var(--err); }
+  input[type=number] { width: 64px; } input[type=text] { width: 150px; }
+  .intro { color: var(--muted); font-size: 12px; margin: 0 0 4px; }
+  ol.proc { list-style: none; margin: 0; padding: 0; counter-reset: step; }
+  ol.proc > li { counter-increment: step; position: relative; padding: 10px 0 12px 34px; border-top: 1px solid var(--line); }
+  ol.proc > li::before { content: counter(step); position: absolute; left: 0; top: 10px; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--line); color: var(--muted); font-size: 12px; text-align: center; line-height: 20px; }
+  ol.proc > li.ok::before { content: "✓"; border-color: var(--ok); color: var(--ok); }
+  ol.proc h3 { font-size: 13px; margin: 1px 0 2px; font-weight: 600; }
+  ol.proc p { margin: 0; color: var(--muted); font-size: 12px; }
+  ol.proc .row { margin-top: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .chips button { padding: 2px 7px; font-size: 11px; font-family: var(--mono); }
+  .chips button.skipped { color: var(--muted); text-decoration: line-through; }
+  .chips button.sel { outline: 2px solid var(--err); outline-offset: 1px; }
+  .chips .gap { flex-basis: 100%; height: 0; }
+  #tname { color: var(--ink); font-size: 13px; }
+  .msg { font-family: var(--mono); font-size: 12px; margin-top: 8px; white-space: pre-wrap; min-height: 1.4em; }
+  .msg.err { color: var(--err); }
+  .page .msg { position: sticky; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 8px 0; margin-bottom: -4px; }
+  .readout.err { color: var(--err); }
+  progress { width: 140px; accent-color: var(--accent); }
+</style>
+</head>
+<body data-tab="operate" data-cam="world">
+<header>
+  <h1>ElRobot Console</h1>
+  <span class="meta"><span id="live" class="dot"></span><span id="livetxt">connecting…</span></span>
+  <span class="meta" id="armline">arm: …</span>
+  <span class="meta" id="calib"></span>
+</header>
+<nav>
+  <button data-tab="operate">Operate</button>
+  <button data-tab="drive">Drive to a point</button>
+  <button data-tab="teach">Teach table grid</button>
+  <button data-tab="calib">Calibrate cameras</button>
+  <button data-tab="calls">Tool calls</button>
+</nav>
+<main>
+  <section class="panel">
+    <h2>Cameras</h2>
+    <div class="cams">
+      <div class="cam" id="camworld"><small>world</small><img id="world" alt="world camera"><div class="pin" id="pin"></div></div>
+      <div class="cam" id="camwrist"><small>wrist</small><img id="wrist" alt="wrist camera"></div>
+    </div>
+    <div id="viewopts">
+      <div class="row">
+        <label><input type="checkbox" id="overlay" checked> detections</label>
+        <label><input type="checkbox" id="grid" checked> table grid</label>
+        <label><input type="checkbox" id="roi"> work area only, flattened (seen from above)</label>
+      </div>
+      <div class="row">
+        <span>Click the world image to read a table point:</span>
+        <span class="readout" id="click">—</span>
+      </div>
+    </div>
+  </section>
+
+  <div>
+    <div class="page stack" data-page="operate">
+      <section class="panel">
+        <h2>Arm</h2>
+        <table class="kv" id="state"><tr><td>status</td><td>loading…</td></tr></table>
+        <div class="steps" id="steps"></div>
+      </section>
+    </div>
+
+    <div class="page stack" data-page="calls">
+      <section class="panel">
+        <h2>Tool calls from the chat (MCP)</h2>
+        <ul id="calls"><li class="empty">No tool calls yet. Ask the chat to look at the table.</li></ul>
+      </section>
+    </div>
+
+    <div class="page stack" data-page="drive">
+      <section class="panel">
+        <h2>Drive the arm to a point on the table</h2>
+        <p class="intro">Uses the taught table mapping. The gripper points straight down; the arm goes up, across and
+          down. Keep hands off the table and stay at the power switch.</p>
+        <ol class="proc">
+          <li id="d1">
+            <h3>Click the spot on the camera image</h3>
+            <p id="dtarget">No spot chosen yet.</p>
+          </li>
+          <li id="d2">
+            <h3>Choose the height of the jaw tip above the table, and the speed</h3>
+            <div class="row">
+              <label>height <input type="number" id="dz" value="5" min="1" max="12" step="0.5"> cm</label>
+              <label>speed in the air <input type="number" id="dspeed" list="dspeeds" step="50" style="width:80px">
+                <datalist id="dspeeds"><option value="200"><option value="400"><option value="800"><option value="1000"><option value="1200"></datalist>
+              </label>
+              <span id="dspeedinfo"></span>
+            </div>
+            <p>The last 3 cm above the table always run slowly. The speed also applies to picks and places from the chat.</p>
+          </li>
+          <li id="d3">
+            <h3>Drive</h3>
+            <div class="row">
+              <button id="dgo" disabled>Drive there</button>
+              <button id="dlow" disabled>Lower to 1 cm here</button>
+              <button id="dpark">Park the arm aside</button>
+            </div>
+            <div class="row readout" id="dtip">tool tip: …</div>
+          </li>
+        </ol>
+        <div class="msg" id="drivemsg"></div>
+      </section>
+    </div>
+
+    <div class="page stack" data-page="teach">
+      <section class="panel">
+        <h2>Teach the table grid to the arm</h2>
+        <p class="intro">The markers define a grid on the table. Touching marker centres with the tool tip tells the arm
+          where that grid is. Nothing here drives the arm.</p>
+        <ol class="proc">
+          <li id="t1">
+            <h3>Measure the grid</h3>
+            <p id="gridinfo">loading…</p>
+            <div class="row">
+              <button id="measure">Measure grid from markers</button>
+              <button id="findboard">Find chessboard on the table</button>
+            </div>
+          </li>
+          <li id="t2">
+            <h3>Free the arm</h3>
+            <p>Hold the arm with one hand, then release torque so it can be guided by hand. It drops when released.</p>
+            <div class="row"><button id="torqueoff" class="warn">Release torque</button></div>
+          </li>
+          <li id="t3">
+            <h3>Touch the points shown on the camera image</h3>
+            <p>Close the jaws and put the middle of the tip edge on the point with the red cross-hair, then press the
+              button. Chessboard corners come first (if a board was found), then marker centres and corners. Skip
+              what you don't want; at least 3 points, 6 or more is better.</p>
+            <div class="row"><span id="lockinfo">…</span><button id="relock">Re-detect markers</button></div>
+            <div class="row readout" id="tipline">tool tip: …</div>
+            <div class="row"><strong id="tname">…</strong><span id="tcount"></span></div>
+            <div class="row">
+              <button id="there">Tip is on it: record</button>
+              <button id="skip">Can't reach it: skip</button>
+            </div>
+            <div class="chips" id="touches"></div>
+            <div class="row"><button id="clear">Clear all touches</button></div>
+          </li>
+          <li id="t4">
+            <h3>Fit and install</h3>
+            <p id="fitinfo">Not fitted yet.</p>
+            <div class="row"><button id="fit">Fit and install</button></div>
+          </li>
+          <li id="t5">
+            <h3>Hold the arm again</h3>
+            <p>Torque on: the arm keeps the pose it is in.</p>
+            <div class="row"><button id="torqueon">Hold torque</button></div>
+          </li>
+          <li id="t6">
+            <h3>Name points (optional)</h3>
+            <p>Put the tip on a spot, type a name, save. Needs step 4.</p>
+            <div class="row">
+              <input type="text" id="pname" placeholder="name, e.g. pad_a">
+              <button id="psave">Save point at the tool tip</button>
+            </div>
+            <div id="points"></div>
+          </li>
+        </ol>
+        <div class="msg" id="teachmsg"></div>
+      </section>
+    </div>
+
+    <div class="page stack" data-page="calib">
+      <section class="panel">
+        <h2>Calibrate a camera with the chessboard</h2>
+        <p class="intro">Measures the lens (focal length, distortion) from views of the printed 9×6 chessboard.
+          Do it once per camera.</p>
+        <ol class="proc">
+          <li id="c1">
+            <h3>Choose the camera</h3>
+            <div class="row">
+              <label>camera <select id="ccam"><option>world</option><option>wrist</option></select></label>
+              <label>square size <input type="number" id="csq" value="25" step="0.1"> mm (measure one square)</label>
+            </div>
+          </li>
+          <li id="c2">
+            <h3>Collect 20–30 views</h3>
+            <p>Hold the whole board in view: near and far, tilted, and into every corner of the image. Coloured corners
+              mean the board is seen; orange outlines are views already stored.</p>
+            <div class="row"><progress id="cprog" max="30" value="0"></progress><span id="cinfo" class="readout"></span></div>
+            <div class="row">
+              <label><input type="checkbox" id="cauto"> auto-capture every 2 s</label>
+              <button id="ccap">Capture one view</button>
+              <button id="cclear">Clear views</button>
+            </div>
+          </li>
+          <li id="c3">
+            <h3>Calibrate</h3>
+            <p id="cres">Not calibrated yet.</p>
+            <div class="row"><button id="ccal">Calibrate</button></div>
+          </li>
+        </ol>
+        <div class="msg" id="cmsg"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const on = (id) => ($(id).checked ? 1 : 0);
+const tab = () => document.body.dataset.tab;
+const cam = () => $('ccam').value;
+
+// --- tabs --------------------------------------------------------------------------------------
+function setTab(name) {
+  if (!['operate', 'drive', 'teach', 'calib', 'calls'].includes(name)) name = 'operate';
+  document.body.dataset.tab = name;
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  history.replaceState(null, '', '#' + name);
+  $('pin').style.display = 'none';
+  if (name !== 'calib') $('cauto').checked = false;
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+window.addEventListener('hashchange', () => setTab(location.hash.slice(1)));
+setTab(location.hash.slice(1));
+
+let uiVersion = null;  // the page reloads itself when the server has a newer copy of it
+let armOk = false;   // the arm reports a pose, so a touch can be recorded
+let sel = null;      // touch target shown with the red cross-hair
+let picked = false;  // true when the user chose it by hand; otherwise it follows the next open target
+
+// --- camera feeds ------------------------------------------------------------------------------
+function feed(role, everyMs) {
+  const img = $(role);
+  const next = () => setTimeout(load, everyMs);
+  function load() {
+    // the calibration tab shows the plain picture with the chessboard detection of the chosen camera
+    const q = tab() === 'calib' ? `overlay=0&grid=0&roi=0&chess=${cam() === role ? 1 : 0}`
+                                : `overlay=${on('overlay')}&grid=${on('grid')}&roi=${on('roi')}&chess=0`
+                                  + (tab() === 'teach' && role === 'world' ? `&lock=1` + (sel ? `&target=${sel}` : '') : '');
+    img.src = `/ui/frame/${role}.jpg?${q}&t=${Date.now()}`;
+  }
+  img.onload = next; img.onerror = () => setTimeout(load, 1500);
+  load();
+}
+feed('world', 250); feed('wrist', 250);
+
+$('world').addEventListener('click', async (e) => {
+  if (tab() === 'calib') return;
+  const img = e.currentTarget, r = img.getBoundingClientRect(), box = img.parentElement.getBoundingClientRect();
+  if (!img.naturalWidth) return;  // no picture yet
+  // the picture is letterboxed inside the element when its shape is not 16:9 (cropped view)
+  const k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  const u = (e.clientX - r.left - (r.width - img.naturalWidth * k) / 2) / k;
+  const v = (e.clientY - r.top - (r.height - img.naturalHeight * k) / 2) / k;
+  if (u < 0 || v < 0 || u > img.naturalWidth || v > img.naturalHeight) return;
+  const pin = $('pin'); pin.style.left = (e.clientX - box.left) + 'px'; pin.style.top = (e.clientY - box.top) + 'px'; pin.style.display = 'block';
+  const res = await fetch(`/ui/pixel?u=${u}&v=${v}&w=${img.naturalWidth}&h=${img.naturalHeight}`).then(r => r.json());
+  const parts = [];
+  if (res.pixel) parts.push(`px (${res.pixel[0].toFixed(0)}, ${res.pixel[1].toFixed(0)})`);
+  if (res.grid) parts.push(`grid x ${(res.grid[0] * 100).toFixed(1)} cm, y ${(res.grid[1] * 100).toFixed(1)} cm`);
+  parts.push(res.calibrated ? `arm x ${res.x.toFixed(3)} m, y ${res.y.toFixed(3)} m` : 'arm: not taught yet');
+  $('click').textContent = parts.join(' · ');
+  if (tab() === 'drive') chooseTarget(u, v, img.naturalWidth, img.naturalHeight);
+});
+
+// --- drive to a point --------------------------------------------------------------------------
+let target = null;  // {x, y} in arm coordinates, from the last click
+const dz = () => Math.min(12, Math.max(1, Number($('dz').value) || 5)) / 100;
+async function chooseTarget(u, v, w, h) {
+  target = null; $('dgo').disabled = $('dlow').disabled = true; mark('d1', false); mark('d3', false);
+  const r = await call(`/ui/drive/target?u=${u}&v=${v}&w=${w}&h=${h}&z=${dz()}`, 'drivemsg');
+  if (!r) { $('dtarget').textContent = 'No spot chosen yet.'; return; }
+  $('drivemsg').textContent = '';
+  $('dtarget').textContent = `arm x ${r.x.toFixed(3)} m, y ${r.y.toFixed(3)} m: `
+    + (r.reachable ? `in reach at ${(r.z * 100).toFixed(1)} cm` : `out of reach at ${(r.z * 100).toFixed(1)} cm (try lower, or a spot nearer the arm)`);
+  if (r.reachable) { target = r; $('dgo').disabled = false; mark('d1', true); }
+}
+async function drive(url, what) {
+  for (const id of ['dgo', 'dlow', 'dpark']) $(id).disabled = true;
+  $('drivemsg').classList.remove('err'); $('drivemsg').textContent = `${what}…`;
+  const r = await call(url, 'drivemsg');
+  if (r) {
+    $('drivemsg').textContent = `${what}: done in ${r.moves} moves. The arm reads x ${r.at[0].toFixed(3)}, y ${r.at[1].toFixed(3)}, z ${r.at[2].toFixed(3)} m, `
+      + `${r.off_mm.toFixed(0)} mm from the target by its own reading.`;
+    mark('d3', true);
+  }
+  $('dpark').disabled = false; $('dgo').disabled = !target; $('dlow').disabled = !(target && r);
+  return r;
+}
+$('dgo').onclick = () => drive(`/ui/drive/go?x=${target.x}&y=${target.y}&z=${dz()}`, 'driving to the spot');
+$('dlow').onclick = () => drive(`/ui/drive/go?x=${target.x}&y=${target.y}&z=0.01`, 'lowering to 1 cm');
+$('dpark').onclick = () => drive('/ui/drive/park', 'parking');
+function showSpeed(s) {
+  $('dspeed').value = s.speed; $('dspeed').min = s.min; $('dspeed').max = s.max;
+  $('dspeedinfo').textContent = `${s.min} to ${s.max}; now ${s.speed} (acceleration ${s.accel})`;
+}
+fetch('/ui/speed').then(r => r.json()).then(showSpeed).catch(() => {});
+$('dspeed').onchange = async () => {
+  const r = await call(`/ui/speed?value=${Math.round(Number($('dspeed').value))}`, 'drivemsg');
+  if (r) { showSpeed(r); $('drivemsg').textContent = `speed in the air: ${r.speed}`; }
+  else fetch('/ui/speed').then(r => r.json()).then(showSpeed);
+};
+
+async function call(url, msgId) {
+  const el = $(msgId);
+  try {
+    const r = await fetch(url, {method: 'POST'});
+    const body = await r.json().catch(() => ({}));
+    el.classList.toggle('err', !r.ok);
+    if (!r.ok) { el.textContent = body.detail || `error ${r.status}`; return null; }
+    return body;
+  } catch (err) { el.classList.add('err'); el.textContent = String(err.message || err); return null; }
+}
+const mark = (id, ok) => $(id).classList.toggle('ok', !!ok);
+
+// --- teach the table grid ------------------------------------------------------------------------
+async function pollTeach() {
+  try {
+    const t = await fetch('/ui/teach').then(r => r.json());
+    const touches = $('touches'); touches.replaceChildren();
+    $('points').replaceChildren();
+    mark('t1', t.grid);
+    if (!t.grid) {
+      $('gridinfo').textContent = 'No grid yet. The world camera must see the markers.';
+      mark('t3', false); mark('t4', false); mark('t6', false);
+      return;
+    }
+    const ids = Object.keys(t.markers);
+    $('gridinfo').textContent = `Grid from markers ${ids.join(', ')}. In view now: ${t.markers_in_view.join(', ') || 'none'}. `
+      + (t.board ? 'Chessboard found: its corners are touch points. ' : 'No chessboard stored. ')
+      + 'Measure again only if a marker or the board was moved.';
+    if (t.ui_version) { if (uiVersion && uiVersion !== t.ui_version) location.reload(); uiVersion = t.ui_version; }
+    if (!t.targets) {  // this page is newer than the running server
+      $('tname').textContent = 'The server is running older code: run bash scripts/run-mcp.sh again, then reload this page';
+      return;
+    }
+    $('lockinfo').textContent = t.locked ? 'Marker positions are fixed (not re-detected while you work).'
+      : 'Waiting for a clear view of all markers to fix their positions…';
+    const res = t.registration.residual_mm || [];
+    if (!picked || !t.targets.some(x => x.id === sel)) { sel = t.next; picked = false; }
+    const cur = t.targets.find(x => x.id === sel);
+    const n = t.targets.filter(x => x.state === 'touched').length;
+    const nskip = t.targets.filter(x => x.state === 'skipped').length;
+    $('tname').textContent = cur ? `Now: ${cur.label}` + (cur.state !== 'todo' ? ` (${cur.state}; record to redo)` : '') : 'All points are touched or skipped';
+    $('tcount').textContent = `${n} touched, ${nskip} skipped, ${t.targets.length - n - nskip} to do`;
+    $('there').disabled = !cur || !armOk; $('skip').disabled = !cur;
+    let group = null;
+    for (const x of t.targets) {
+      if (group !== null && x.group !== group) { const g = document.createElement('span'); g.className = 'gap'; touches.append(g); }
+      group = x.group;
+      const b = document.createElement('button');
+      b.textContent = x.id + (x.residual_mm != null ? ` ${x.residual_mm.toFixed(1)}mm` : '');
+      b.title = `${x.label}: ${x.state}`;
+      if (x.state === 'touched') b.classList.add('done');
+      if (x.state === 'skipped') b.classList.add('skipped');
+      if (x.id === sel) b.classList.add('sel');
+      b.onclick = () => { sel = x.id; picked = true; pollTeach(); };
+      touches.append(b);
+    }
+    mark('t3', n >= t.min_samples);
+    mark('t4', t.installed);
+    $('fitinfo').textContent = res.length
+      ? `${res.length} touches, worst ${Math.max(...res).toFixed(1)} mm, mean ${(res.reduce((a, b) => a + b, 0) / res.length).toFixed(1)} mm`
+        + ` · ${t.registration.model || 'rigid'} fit, arm/grid size ratio ${t.registration.scale.toFixed(3)} · ${t.installed ? 'installed' : `not installed yet (press Fit and install; needs rms within ${t.rms_mm} mm, worst within ${t.agree_mm} mm)`}`
+      : (t.installed ? 'A mapping from an earlier fit is installed.' : 'Not fitted yet.');
+    const names = Object.entries(t.points);
+    mark('t6', names.length);
+    for (const [name, p] of names) {
+      const row = document.createElement('div'); row.className = 'row readout';
+      const txt = document.createElement('span');
+      txt.textContent = `${name}: grid ${(p.grid[0] * 100).toFixed(1)}, ${(p.grid[1] * 100).toFixed(1)} cm · arm ${p.arm[0].toFixed(3)}, ${p.arm[1].toFixed(3)} m`;
+      const x = document.createElement('button'); x.textContent = 'remove';
+      x.onclick = async () => { await call(`/ui/teach/point?name=${encodeURIComponent(name)}&remove=1`, 'teachmsg'); pollTeach(); };
+      row.append(txt, x); $('points').append(row);
+    }
+  } catch (err) { $('gridinfo').textContent = String(err.message || err); }
+}
+setInterval(pollTeach, 3000); pollTeach();
+
+$('measure').onclick = async () => {
+  let r = await fetch('/ui/teach/grid', {method: 'POST'});
+  let body = await r.json();
+  if (r.status === 400 && /confirm with reset/.test(body.detail || '') && confirm(body.detail + '\n\nRe-measure and drop the touches?')) {
+    r = await fetch('/ui/teach/grid?reset=1', {method: 'POST'}); body = await r.json();
+  }
+  $('teachmsg').classList.toggle('err', !r.ok);
+  $('teachmsg').textContent = r.ok ? `grid measured: markers ${Object.keys(body.markers).join(', ')}, corner fit ${body.corner_rms_mm.toFixed(1)} mm` + (body.board ? ', chessboard found' : ', no chessboard seen') : body.detail;
+  pollTeach();
+};
+$('findboard').onclick = async () => {
+  const r = await call('/ui/teach/board', 'teachmsg');
+  if (r) { $('teachmsg').textContent = `chessboard found: ${r.n_targets} of its corners are touch points`; picked = false; }
+  pollTeach();
+};
+$('torqueoff').onclick = async () => {
+  if (!confirm('Releasing torque lets the arm fall. Are you holding the arm?')) return;
+  if (await call('/ui/torque?enabled=0', 'teachmsg')) { $('teachmsg').textContent = 'torque released: guide the arm by hand'; mark('t2', true); mark('t5', false); }
+};
+$('torqueon').onclick = async () => {
+  if (await call('/ui/torque?enabled=1', 'teachmsg')) { $('teachmsg').textContent = 'torque on: the arm holds its pose'; mark('t5', true); mark('t2', false); }
+};
+$('relock').onclick = async () => {
+  if (await call('/ui/teach/relock', 'teachmsg')) $('teachmsg').textContent = 'keep the arm and hands off the markers until their positions are fixed again';
+  pollTeach();
+};
+$('there').onclick = async () => {
+  const r = await call(`/ui/teach/touch?target=${sel}`, 'teachmsg');
+  if (r) { $('teachmsg').textContent = `${r.label}: arm x ${r.arm[0].toFixed(3)}, y ${r.arm[1].toFixed(3)} m` + (r.warning ? `\nwarning: ${r.warning}` : ''); picked = false; }
+  pollTeach();
+};
+$('skip').onclick = async () => {
+  const r = await call(`/ui/teach/skip?target=${sel}`, 'teachmsg');
+  if (r) { $('teachmsg').textContent = `${r.label}: skipped as unreachable`; picked = false; }
+  pollTeach();
+};
+$('fit').onclick = async () => {
+  const r = await call('/ui/teach/fit', 'teachmsg');
+  if (r) $('teachmsg').textContent = r.message;
+  pollTeach();
+};
+$('clear').onclick = async () => {
+  if (confirm('Forget all touches and skips?') && await call('/ui/teach/clear', 'teachmsg')) $('teachmsg').textContent = 'touches cleared';
+  pollTeach();
+};
+$('psave').onclick = async () => {
+  const r = await call(`/ui/teach/point?name=${encodeURIComponent($('pname').value)}`, 'teachmsg');
+  if (r) { $('teachmsg').textContent = `${r.name} saved` + (r.warning ? `\nwarning: ${r.warning}` : ''); $('pname').value = ''; }
+  pollTeach();
+};
+
+// --- calibrate cameras ---------------------------------------------------------------------------
+function showCal(s) {
+  const c = s.calibration;
+  $('cprog').value = s.n_views;
+  $('cinfo').textContent = `${s.n_views} views (at least ${s.min_views}), image coverage ${(s.coverage * 100).toFixed(0)}%`;
+  $('ccal').disabled = s.n_views < s.min_views;
+  mark('c2', s.n_views >= 20); mark('c3', c);
+  $('cres').textContent = c ? `${s.camera}: error ${c.rms_px.toFixed(2)} px from ${c.n_views} views (target below 0.5), `
+    + `focal length ${c.fx.toFixed(0)} px at ${c.image_size.join('×')}` : 'Not calibrated yet.';
+}
+async function pollCal() { try { showCal(await fetch(`/ui/camcal/${cam()}`).then(r => r.json())); } catch (err) { /* next poll */ } }
+$('ccam').onchange = () => { document.body.dataset.cam = cam(); $('cmsg').textContent = ''; pollCal(); };
+pollCal();
+let capturing = false;
+async function capture() {
+  if (capturing) return null;
+  capturing = true;
+  const r = await call(`/ui/camcal/${cam()}/capture`, 'cmsg');
+  capturing = false;
+  if (r) { showCal(r); $('cmsg').textContent = r.saved ? `view ${r.n_views} saved` : r.reason; }
+  return r;
+}
+$('ccap').onclick = capture;
+setInterval(async () => {
+  if (!on('cauto') || tab() !== 'calib') return;
+  const r = await capture();
+  if (r && r.n_views >= 30) { $('cauto').checked = false; $('cmsg').textContent = '30 views stored: press Calibrate'; }
+}, 2000);
+$('cclear').onclick = async () => {
+  if (!confirm(`Delete all stored ${cam()} views?`)) return;
+  const r = await call(`/ui/camcal/${cam()}/clear`, 'cmsg');
+  if (r) { showCal(r); $('cmsg').textContent = 'views cleared'; }
+};
+$('ccal').onclick = async () => {
+  const r = await call(`/ui/camcal/${cam()}/calibrate?square_mm=${$('csq').value}`, 'cmsg');
+  if (!r) return;
+  const worst = Object.entries(r.per_view_px).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([f, e]) => `${f} ${e.toFixed(2)}`).join(', ');
+  $('cmsg').textContent = `horizontal field of view ${r.hfov_deg.toFixed(0)}°, image coverage ${(r.coverage * 100).toFixed(0)}%\nworst views (px): ${worst}`;
+  pollCal();
+};
+
+// --- arm state -----------------------------------------------------------------------------------
+const f3 = (n) => (n == null ? '—' : Number(n).toFixed(3));
+async function pollState() {
+  try {
+    const s = await fetch('/ui/state').then(r => r.json());
+    if (s.error) throw new Error(s.error);
+    if (!s.pose) throw new Error('not calibrated in Station (http://localhost:8889, Calibration page: Auto Calibrate, Freeze)');
+    const p = s.pose.position, rpy = s.pose.rpy;
+    $('state').innerHTML = `
+      <tr><td>tool point x / y / z</td><td>${f3(p.x)} / ${f3(p.y)} / ${f3(p.z)} m</td></tr>
+      <tr><td>roll / pitch / yaw</td><td>${f3(rpy.roll)} / ${f3(rpy.pitch)} / ${f3(rpy.yaw)}</td></tr>
+      <tr><td>gripper</td><td>${f3(s.gripper)} (0 closed … 1 open)</td></tr>
+      <tr><td>torque</td><td>${s.torque_enabled ? 'on' : 'off'}</td></tr>`;
+    $('steps').innerHTML = s.joints.map(j => `<div><small>M${j.motor}</small>${j.steps}</div>`).join('');
+    $('armline').textContent = 'arm: connected';
+    armOk = true; $('tipline').classList.remove('err'); $('psave').disabled = false;
+    $('dtip').textContent = `tool tip: x ${f3(p.x)}  y ${f3(p.y)}  z ${f3(p.z)} m`;
+    $('tipline').textContent = `tool tip: x ${f3(p.x)}  y ${f3(p.y)}  z ${f3(p.z)} m (z near 0 = on the table)`;
+    $('calib').textContent = s.calibrated
+      ? `table mapping: ${s.calibration.n_points} touches, worst-case ±${(s.calibration.leave_one_out_mm_mean ?? s.calibration.residual_mm_mean).toFixed(0)} mm`
+      : 'table mapping: not taught';
+  } catch (err) {
+    const why = String(err.message || err);
+    $('state').innerHTML = '<tr><td>status</td><td></td></tr>';
+    $('state').querySelector('td:last-child').textContent = why;
+    $('armline').textContent = /stale_frame/.test(why) ? 'arm: no data (powered off or unplugged?)' : `arm: ${why}`;
+    armOk = false; $('there').disabled = $('psave').disabled = true; $('tipline').classList.add('err');
+    $('tipline').textContent = `Cannot record yet. Arm: ${why}`; $('dtip').textContent = `Arm: ${why}`;
+  }
+  setTimeout(pollState, 1000);
+}
+pollState();
+
+// --- tool calls ----------------------------------------------------------------------------------
+const calls = new Map();
+function render(ev) {
+  const list = $('calls');
+  list.querySelector('.empty')?.remove();
+  let li = calls.get(ev.id);
+  if (!li) { li = document.createElement('li'); calls.set(ev.id, li); list.prepend(li); }
+  const body = ev.status === 'running' ? '' :
+    `<details><summary>${ev.error ? 'error' : 'result'}</summary><pre></pre></details>`;
+  li.innerHTML = `<div class="head"><span class="badge ${ev.status}">${ev.status}</span>
+      <span class="tool"></span><span class="t">${(ev.t || '').slice(11, 19)}</span>
+      <span class="dur">${ev.duration_ms != null ? ev.duration_ms + ' ms' : ''}</span></div>
+    <pre class="args"></pre>${body}`;
+  li.querySelector('.tool').textContent = ev.tool;
+  li.querySelector('.args').textContent = JSON.stringify(ev.args);
+  const pre = li.querySelector('details pre');
+  if (pre) pre.textContent = ev.error ? ev.error : JSON.stringify(ev.result, null, 2);
+}
+fetch('/ui/calls').then(r => r.json()).then(evs => evs.forEach(render));
+function connect() {
+  const es = new EventSource('/ui/events');
+  es.onopen = () => { $('live').classList.add('live'); $('livetxt').textContent = 'live'; };
+  es.onmessage = (m) => render(JSON.parse(m.data));
+  es.onerror = () => { $('live').classList.remove('live'); $('livetxt').textContent = 'reconnecting…'; };
+}
+connect();
+</script>
+</body>
+</html>

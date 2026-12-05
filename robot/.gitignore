@@ -1,0 +1,9 @@
+vendor/
+station_data/
+*.log
+.DS_Store
+.venv/
+__pycache__/
+logs/
+data/calib/*/*.jpg
+data/world_lock.json

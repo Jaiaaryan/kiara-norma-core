@@ -1,0 +1,29 @@
+[project]
+name = "kiara"
+version = "0.1.0"
+description = "Vision, calibration, MuJoCo and MCP layer for the ElRobot follower arm"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2",
+    "opencv-contrib-python>=4.10",
+    "pyyaml>=6",
+    "httpx>=0.27",
+    "mujoco>=3.2",
+    "mcp>=1.10",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "reportlab>=4",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["kiara"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

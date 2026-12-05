@@ -1,0 +1,24 @@
+description: pixel (u, v) -> arm table point (x, y) [m], world camera, table level
+  (z = 0); from the marker grid + taught touches
+camera: world
+image_size:
+- 1920
+- 1080
+H_pixel_to_table:
+- - 0.0002453808806899907
+  - 0.0073774886209963305
+  - -3.456212961326334
+- - 0.0042329086595669285
+  - -0.0004546362834261118
+  - -4.058723787195766
+- - -3.0030168472612128e-05
+  - 0.008849520806226259
+  - 1.0
+yaw_scale: 1.074
+n_points: 20
+model: yaw
+residual_mm_rms: 5.30237736153103
+residual_mm_mean: 4.730218436852239
+residual_mm_max: 9.957629333008093
+leave_one_out_mm_mean: null
+source: calibration/table_grid.yaml

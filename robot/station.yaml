@@ -1,0 +1,30 @@
+drivers:
+  st3215:
+    enabled: true
+    current-threshold: 100
+    deadband: 20
+  vesc-trampa:
+    enabled: true
+    port-baud-rate: 115200
+  system-info: true
+  usb-video:
+    enabled: true
+    resize_target: 0  # no downscaling: frames arrive at the capture size
+    # Empty formats = Station's legacy order: MJPEG, highest fps, LOWEST resolution (that gave 298x224).
+    # These cameras (0x11.../0x12...) offer no MJPEG. 1920x1080 420v @ 30 fps is their largest mode and shows
+    # the same picture as 1440x1080 (4:3, same scale) plus 240 extra columns on each side. yuvs modes drop to 5-10 fps.
+    # Applies to both cameras (Station has one usb-video config).
+    formats:
+      - format: 1920x1080@30fps,420v
+      - format: 1440x1080@30fps,420v
+      - format: 1280x960@30fps,420v
+    frame-skip: 0
+    codec: vp8
+    keyframe-interval: 1s
+inference:
+- queue-id: inference/normvla
+  shm: /tmp/normvla
+  shm-size-mb: 12
+  format: normvla
+  st3215-bus: auto
+  update-interval: 100ms
