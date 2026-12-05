@@ -33,3 +33,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T11:34Z | P3 | Guided teaching: 20 touch targets (marker centres + corners) shown on the world image with a cross-hair on the current one, record / skip unreachable, live residuals; tool calls in their own tab; run-mcp.sh force-stops a stuck previous copy | | | (this commit) |
 | 2026-12-05T11:37Z | P3 | UI says so when the running server is older than the page | | | (this commit) |
 | 2026-12-05T11:41Z | P3 | Teach tab: record is disabled with the reason shown when the arm gives no pose; messages stay in view | | | (this commit) |
+| 2026-12-05T11:46Z | P3 | Teach tab: marker positions are fixed once from a clear view instead of re-detected every frame (no overlay jitter while the arm covers markers); Re-detect button | | | (this commit) |

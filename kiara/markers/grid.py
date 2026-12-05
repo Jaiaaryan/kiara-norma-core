@@ -190,10 +190,12 @@ def draw_targets(img: np.ndarray, grid: Grid, view: WorldView, current: str | No
     return out
 
 
-def draw(img: np.ndarray, grid: Grid, dets: dict[int, np.ndarray], step: float = 0.05, pad: float = 0.05) -> np.ndarray:
-    """Grid lines every `step` m around the markers, the grid axes, marker ids, taught samples and named points."""
+def draw(img: np.ndarray, grid: Grid, dets: dict[int, np.ndarray] | None, step: float = 0.05, pad: float = 0.05,
+         H: np.ndarray | None = None) -> np.ndarray:
+    """Grid lines every `step` m around the markers, the grid axes, marker ids, taught samples and named points.
+    The pixel -> grid homography comes from the markers in `dets`, or is given as H (a stored one)."""
     out = img.copy()
-    Hi = np.linalg.inv(grid.pixel_to_grid(dets))
+    Hi = np.linalg.inv(grid.pixel_to_grid(dets) if H is None else H)
     k = max(1, round(img.shape[1] / 640))  # line width and text size follow the frame size
 
     def px(x, y):

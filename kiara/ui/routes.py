@@ -20,7 +20,6 @@ from kiara.mapping.table_homography import TableMapping
 from kiara.camcal import intrinsics
 from kiara.markers import teach
 from kiara.markers.grid import Grid, draw as draw_grid, draw_targets, world_view
-from kiara.markers.table_tags import detect
 from kiara.toolcalls.recorder import RECORDER
 
 STATIC = Path(__file__).parent / "static"
@@ -38,9 +37,21 @@ def index() -> FileResponse:
 _world: dict = {"box": None, "size": None, "view": None}
 
 
-def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target: str = "") -> bytes:
+# The teach tab works from marker positions found once, with a clear view of the table: while the arm and a hand
+# reach over the markers, live detection loses some of them and the overlay would jump about.
+_locked: dict = {"view": None}
+
+
+def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target: str = "", lock: bool = False) -> bytes:
     img = _cam.grab(role)
-    view = world_view(img) if role == "world" else None
+    table = Grid.load() if role == "world" else None
+    view = world_view(img, table) if table else None
+    if role == "world":
+        _world["live_markers"] = view.markers if view else []
+        if lock:
+            if _locked["view"] is None and view and len(view.markers) == len(table.markers):
+                _locked["view"] = view
+            view = _locked["view"] or view
     out = img
     if chess:
         out = intrinsics.draw_preview(out, role)
@@ -54,9 +65,9 @@ def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target:
         if mapping:
             out = mapping.draw_grid(out)
         elif view:  # not tied to the arm yet: show the marker grid
-            out = draw_grid(out, Grid.load(), detect(img))
+            out = draw_grid(out, table, None, H=view.H)
     if role == "world" and target and view:
-        out = draw_targets(out, Grid.load(), view, target)
+        out = draw_targets(out, table, view, target)
     if role == "world":
         cut = bool(roi and view)
         if cut:
@@ -70,10 +81,11 @@ def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target:
 
 
 @router.get("/ui/frame/{role}.jpg")
-async def frame(role: str, overlay: int = 1, grid: int = 1, roi: int = 0, chess: int = 0, target: str = "") -> Response:
+async def frame(role: str, overlay: int = 1, grid: int = 1, roi: int = 0, chess: int = 0, target: str = "",
+                lock: int = 0) -> Response:
     if role not in ("world", "wrist"):
         raise HTTPException(404, "camera is 'world' or 'wrist'")
-    data = await anyio.to_thread.run_sync(_frame, role, bool(overlay), bool(grid), bool(roi), bool(chess), target)
+    data = await anyio.to_thread.run_sync(_frame, role, bool(overlay), bool(grid), bool(roi), bool(chess), target, bool(lock))
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
@@ -118,13 +130,23 @@ def _run(fn, *args):
 @router.get("/ui/teach")
 def teach_status() -> dict:
     out = teach.status()
-    out["markers_in_view"] = _world["view"].markers if _world["view"] else []
+    out["markers_in_view"] = _world.get("live_markers", [])
+    out["locked"] = _locked["view"] is not None
     return out
+
+
+@router.post("/ui/teach/relock")
+def teach_relock() -> dict:
+    """Forget the stored marker positions; the next world frame that shows every marker stores them again."""
+    _locked["view"] = None
+    return {"locked": False}
 
 
 @router.post("/ui/teach/grid")
 def teach_grid(reset: int = 0) -> dict:
-    return _run(teach.measure_grid, bool(reset))
+    r = _run(teach.measure_grid, bool(reset))
+    _locked["view"] = None
+    return r
 
 
 @router.post("/ui/teach/touch")

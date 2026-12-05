@@ -158,6 +158,7 @@
             <h3>Touch the points shown on the camera image</h3>
             <p>Close the jaws and put the tip on the point with the red cross-hair, then press the button. Centres
               first, then the corners of each black square. At least 3; more points give a better fit.</p>
+            <div class="row"><span id="lockinfo">…</span><button id="relock">Re-detect markers</button></div>
             <div class="row readout" id="tipline">tool tip: …</div>
             <div class="row"><strong id="tname">…</strong><span id="tcount"></span></div>
             <div class="row">
@@ -257,7 +258,7 @@ function feed(role, everyMs) {
     // the calibration tab shows the plain picture with the chessboard detection of the chosen camera
     const q = tab() === 'calib' ? `overlay=0&grid=0&roi=0&chess=${cam() === role ? 1 : 0}`
                                 : `overlay=${on('overlay')}&grid=${on('grid')}&roi=${on('roi')}&chess=0`
-                                  + (tab() === 'teach' && role === 'world' && sel ? `&target=${sel}` : '');
+                                  + (tab() === 'teach' && role === 'world' ? `&lock=1` + (sel ? `&target=${sel}` : '') : '');
     img.src = `/ui/frame/${role}.jpg?${q}&t=${Date.now()}`;
   }
   img.onload = next; img.onerror = () => setTimeout(load, 1500);
@@ -313,6 +314,8 @@ async function pollTeach() {
       $('tname').textContent = 'The server is running older code: run bash scripts/run-mcp.sh again, then reload this page';
       return;
     }
+    $('lockinfo').textContent = t.locked ? 'Marker positions are fixed (not re-detected while you work).'
+      : 'Waiting for a clear view of all markers to fix their positions…';
     const res = t.registration.residual_mm || [];
     if (!picked || !t.targets.some(x => x.id === sel)) { sel = t.next; picked = false; }
     const cur = t.targets.find(x => x.id === sel);
@@ -372,6 +375,10 @@ $('torqueoff').onclick = async () => {
 };
 $('torqueon').onclick = async () => {
   if (await call('/ui/torque?enabled=1', 'teachmsg')) { $('teachmsg').textContent = 'torque on: the arm holds its pose'; mark('t5', true); mark('t2', false); }
+};
+$('relock').onclick = async () => {
+  if (await call('/ui/teach/relock', 'teachmsg')) $('teachmsg').textContent = 'keep the arm and hands off the markers until their positions are fixed again';
+  pollTeach();
 };
 $('there').onclick = async () => {
   const r = await call(`/ui/teach/touch?target=${sel}`, 'teachmsg');
