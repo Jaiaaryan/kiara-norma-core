@@ -366,6 +366,18 @@ $('dspeed').onchange = async () => {
   else fetch('/ui/speed').then(r => r.json()).then(showSpeed);
 };
 
+async function call(url, msgId) {
+  const el = $(msgId);
+  try {
+    const r = await fetch(url, {method: 'POST'});
+    const body = await r.json().catch(() => ({}));
+    el.classList.toggle('err', !r.ok);
+    if (!r.ok) { el.textContent = body.detail || `error ${r.status}`; return null; }
+    return body;
+  } catch (err) { el.classList.add('err'); el.textContent = String(err.message || err); return null; }
+}
+const mark = (id, ok) => $(id).classList.toggle('ok', !!ok);
+
 // --- teach the table grid ------------------------------------------------------------------------
 async function pollTeach() {
   try {

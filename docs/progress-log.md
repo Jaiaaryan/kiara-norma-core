@@ -49,3 +49,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T14:12Z | P3 | Drive: settle step pulls the arm's reading onto the target (was 2-4 mm short of its own goal); guard clicks before the picture loads | | | (this commit) |
 | 2026-12-05T14:19Z | P8 | Speed choice in the Drive tab (slow 200, normal 400, fast 800 for legs above 3 cm); cap raised to 800/40 at the user's request | | | (this commit) |
 | 2026-12-05T14:24Z | P8 | Speed is a number box in the Drive tab, 200 to 1200 (acceleration follows at speed / 20) | | | (this commit) |
+| 2026-12-05T14:27Z | P8 | Fix console buttons: the page's request helper was cut out by the speed-box edit | | | (this commit) |
