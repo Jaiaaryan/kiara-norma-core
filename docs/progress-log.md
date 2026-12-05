@@ -39,3 +39,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T12:03Z | P3 | First taught grid -> arm fit installed: affine, 20 touches, rms 9.2 mm, worst 16.7 mm; arm reads distances 6-10% long; m3c3/m3c4 readings swapped back | | | (this commit) |
 | 2026-12-05T12:12Z | P3 | Cause of the bad fit: base servo arc 22 deg short (yaw reads +14%); check-arm-calibration.sh; touches store motor steps | | | (this commit) |
 | 2026-12-05T12:22Z | P3 | Chessboard on the table: 15 inner corners as touch targets, found through the markers | | | (this commit) |
+| 2026-12-05T13:07Z | P3 | Second taught fit (chessboard corners) checked: arm driven to 3 recorded corners lands within about 5 mm; base arc still 17 deg short | | | (this commit) |

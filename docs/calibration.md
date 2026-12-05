@@ -184,3 +184,20 @@ A fit of the 20 touches with a free base-yaw scale finds 1.140 on its own, the s
 ### Chessboard corners as touch points (2026-12-05)
 
 A 9×6 chessboard lying flat on the table between the markers gives touch points inside the work area. *Find chessboard on the table* (Teach tab, step 1; also done by *Measure grid*) detects it in the world camera, maps its inner corners into grid coordinates through the markers and stores them in `table_grid.yaml` (`board`). 15 of them (columns 1, 3, 5, 7, 9 × rows 1, 4, 6) are offered as touch targets `b<col><row>`, ahead of the marker centres and corners. The board must be flat paper on the table: a board on 5 mm foam would sit about 5 mm off in the camera's mapping. If the board is moved, press the button again (its earlier touches are dropped).
+
+### Second taught fit, with chessboard corners, and a driven check (2026-12-05)
+
+Arm calibrated again in Station first. `check-arm-calibration.sh`: base motor arc 160.3° against 177.7° (still reads +10.9 %), motors 5 and 7 now within 4.4°, gripper arc 13.9° long.
+
+20 touches with a vertical gripper, middle of the jaw tip edge: 10 chessboard corners, 10 marker points (15 targets skipped as out of reach).
+
+| Fit of the 20 touches | rms | worst | leave-one-out rms |
+|---|---|---|---|
+| rigid | 10.6 mm | 21.9 mm | 11.8 mm |
+| affine (installed) | 8.9 mm | 18.5 mm | 10.7 mm |
+| rigid + base-yaw scale (found 1.074) | 5.3 mm | 10.0 mm | 6.0 mm |
+| affine, the 10 chessboard corners only | 2.4 mm | 4.4 mm | |
+
+The touches agree with each other to 2–4 mm inside the board; the error grows towards the base (columns 7 and 9, arm x about 0.10) and out at the markers.
+
+**Driven check.** The arm was driven (vertical gripper, speed 200 / accel 10) to the recorded arm coordinates of `b40`, `b43` and `b65`, 12 mm above the table, and photographed: [img/verify_touch_points_driven.jpg](img/verify_touch_points_driven.jpg) (red cross = the corner in the camera's mapping). All moves `reached`; the pose read back 2–5 mm short of the commanded x. In all three the jaw tip sits over the corner to within about 5 mm by eye. The IK chose a different joint configuration from the hand-guided one (wrist roll about 90° different) and still came back to the same spot.
