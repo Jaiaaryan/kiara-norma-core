@@ -2,6 +2,7 @@
 
     uv run python -m kiara.markers.teach grid               # detect the markers, save the grid, draw the overlay
     uv run python -m kiara.markers.teach touch --marker 1   # tool tip is on marker 1's centre cross: record it
+    uv run python -m kiara.markers.teach touch --marker 1 --corner 3   # ... on a corner of its black square
     uv run python -m kiara.markers.teach touch --grid 0.10 -0.05   # ... or on any point with known grid x y (m)
     uv run python -m kiara.markers.teach fit                # grid -> arm; installs the world camera's table mapping
     uv run python -m kiara.markers.teach point pad_a        # name the spot the tool tip is on now
@@ -82,22 +83,51 @@ def measure_grid(reset: bool = False) -> dict:
     return {"markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "corner_rms_mm": plane.corner_rms_mm}
 
 
-def touch(marker: int | None = None, grid_xy: tuple[float, float] | None = None) -> dict:
-    """The tool tip is on a marker's centre (or on grid_xy): pair that grid point with the arm's own x, y."""
+def _refit(grid: Grid) -> None:
+    """Keep the stored fit and its residuals in step with the touches (the mapping file is only written by fit)."""
+    if len(grid.samples) >= 2:
+        grid.fit_arm()
+    else:
+        grid.registration = {}
+
+
+def _target(grid: Grid, target: str) -> dict:
+    for t in grid.targets():
+        if t["id"] == target:
+            return t
+    raise TeachError(f"no touch target '{target}' (markers {sorted(grid.markers)}; ids look like m1 or m1c3)")
+
+
+def touch(target: str | None = None, grid_xy: tuple[float, float] | None = None) -> dict:
+    """The tool tip is on a touch target (Grid.targets) or on grid_xy: pair that grid point with the arm's x, y."""
     grid = _need_grid()
-    if (marker is None) == (grid_xy is None):
-        raise TeachError("give exactly one of a marker id or a grid point")
-    if marker is not None and marker not in grid.markers:
-        raise TeachError(f"marker {marker} is not in the grid ({sorted(grid.markers)})")
-    g = grid.markers[marker]["center"] if marker is not None else grid_xy
-    label = f"marker {marker}" if marker is not None else f"grid {g[0]:.3f} {g[1]:.3f}"
+    if (target is None) == (grid_xy is None):
+        raise TeachError("give exactly one of a touch target or a grid point")
+    if target is not None:
+        t = _target(grid, target)
+    else:
+        t = {"id": None, "label": f"grid {grid_xy[0]:.3f} {grid_xy[1]:.3f}", "grid": [float(c) for c in grid_xy]}
     x, y, z, warn = _tip()
-    grid.samples = [s for s in grid.samples if s["label"] != label]  # touching a point again replaces it
-    grid.samples.append({"label": label, "grid": [float(g[0]), float(g[1])], "arm": [x, y], "z": z,
+    grid.samples = [s for s in grid.samples if s["label"] != t["label"]]  # touching a point again replaces it
+    grid.samples.append({"target": t["id"], "label": t["label"], "grid": t["grid"], "arm": [x, y], "z": z,
                          "time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    grid.skipped = [i for i in grid.skipped if i != t["id"]]
+    _refit(grid)
     grid.save()
-    return {"label": label, "grid": grid.samples[-1]["grid"], "arm": [x, y], "z": z, "warning": warn,
+    return {"label": t["label"], "grid": t["grid"], "arm": [x, y], "z": z, "warning": warn,
             "n_samples": len(grid.samples)}
+
+
+def skip(target: str, skipped: bool = True) -> dict:
+    """Mark a touch target as out of the arm's reach (or take that back). A stored touch of it is dropped."""
+    grid = _need_grid()
+    t = _target(grid, target)
+    grid.skipped = [i for i in grid.skipped if i != target] + ([target] if skipped else [])
+    if skipped:
+        grid.samples = [s for s in grid.samples if s.get("target") != target]
+        _refit(grid)
+    grid.save()
+    return {"label": t["label"], "skipped": skipped}
 
 
 def fit() -> dict:
@@ -158,7 +188,7 @@ def remove_point(name: str) -> dict:
 
 def clear() -> dict:
     grid = _need_grid()
-    grid.samples, grid.registration = [], {}
+    grid.samples, grid.registration, grid.skipped = [], {}, []
     grid.save()
     return {"n_samples": 0}
 
@@ -167,7 +197,12 @@ def status() -> dict:
     grid = Grid.load()
     if grid is None:
         return {"grid": False}
+    res = dict(zip((s["label"] for s in grid.samples), grid.registration.get("residual_mm") or []))
+    done = {s.get("target") for s in grid.samples}
+    targets = [t | {"state": "touched" if t["id"] in done else "skipped" if t["id"] in grid.skipped else "todo",
+                    "residual_mm": res.get(t["label"]) if t["id"] in done else None} for t in grid.targets()]
     return {"grid": True, "markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "samples": grid.samples,
+            "targets": targets, "next": next((t["id"] for t in targets if t["state"] == "todo"), None),
             "registration": grid.registration, "points": grid.points, "roi": grid.roi_box(),
             "installed": H_FILE.exists(), "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM}
 
@@ -179,6 +214,7 @@ def main() -> None:
     g.add_argument("--reset", action="store_true", help="re-measure the marker layout and drop taught samples")
     t = sub.add_parser("touch")
     t.add_argument("--marker", type=int, help="the tool tip is on this marker's centre")
+    t.add_argument("--corner", type=int, choices=[1, 2, 3, 4], help="with --marker: that corner of its black square")
     t.add_argument("--grid", type=float, nargs=2, metavar=("X", "Y"), help="the tool tip is on this grid point (m)")
     sub.add_parser("fit")
     sub.add_parser("point").add_argument("name")
@@ -194,7 +230,8 @@ def main() -> None:
                       f"turned {m['angle_deg']:+.1f} deg")
             print(f"wrote {GRID_FILE} and {OVERLAY}")
         elif args.cmd == "touch":
-            r = touch(args.marker, tuple(args.grid) if args.grid else None)
+            target = None if args.marker is None else f"m{args.marker}" + (f"c{args.corner}" if args.corner else "")
+            r = touch(target, tuple(args.grid) if args.grid else None)
             if r["warning"]:
                 print(f"warning: {r['warning']}")
             print(f"{r['label']}: grid ({r['grid'][0]:+.3f}, {r['grid'][1]:+.3f}) <-> "

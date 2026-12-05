@@ -60,3 +60,13 @@ def test_world_view_keeps_only_the_work_area():
     x0, y0, x1, y1 = v.box
     assert cut.shape[:2] == (y1 - y0, x1 - x0) and cut.max() == 200 and (cut == 0).any()
     assert world_view(img, g, {}) is None
+
+
+def test_touch_targets_are_centres_then_corners():
+    g = make_grid()
+    t = g.targets()
+    assert [x["id"] for x in t[:5]] == ["m0", "m1", "m2", "m3", "m0c1"] and len(t) == 20
+    by_id = {x["id"]: x["grid"] for x in t}
+    assert np.allclose(by_id["m1"], g.markers[1]["center"])
+    for k in range(1, 5):  # corners sit half a diagonal of the 80 mm square from the centre
+        assert abs(np.linalg.norm(np.subtract(by_id[f"m2c{k}"], by_id["m2"])) - 0.04 * np.sqrt(2)) < 1e-6

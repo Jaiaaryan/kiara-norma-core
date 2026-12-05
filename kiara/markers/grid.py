@@ -37,6 +37,7 @@ class Grid:
     registration: dict = field(default_factory=dict)  # {"R", "t", "n_samples", "residual_mm", "scale"}
     points: dict[str, dict] = field(default_factory=dict)  # name -> {"grid": [x, y], "arm": [x, y]}
     roi: list[float] | None = None  # work area [xmin, ymin, xmax, ymax] in the grid frame; None = the marker rectangle
+    skipped: list[str] = field(default_factory=list)  # touch targets the arm cannot reach
 
     @classmethod
     def from_plane(cls, plane: TablePlane, size: float = MARKER_M) -> "Grid":
@@ -54,6 +55,16 @@ class Grid:
     def corners(self, i: int) -> np.ndarray:
         m = self.markers[i]
         return (_rot(m["angle_deg"]) @ _square(self.size).T).T + m["center"]
+
+    def targets(self) -> list[dict]:
+        """Points on the table that can be touched: every marker's centre cross, then the 4 corners of its black
+        square. id is 'm<marker>' for a centre and 'm<marker>c<1-4>' for a corner."""
+        out = [{"id": f"m{i}", "label": f"marker {i} centre", "grid": [float(v) for v in self.markers[i]["center"]]}
+               for i in sorted(self.markers)]
+        for i in sorted(self.markers):
+            out += [{"id": f"m{i}c{k + 1}", "label": f"marker {i} corner {k + 1}", "grid": [float(v) for v in c]}
+                    for k, c in enumerate(self.corners(i))]
+        return out
 
     def roi_box(self, margin: float = 0.01) -> list[float]:
         """The work area: the stored roi, else the rectangle around the markers' outer edges plus a margin."""
@@ -102,7 +113,8 @@ class Grid:
             return None
         d = yaml.safe_load(path.read_text())
         return cls({int(i): m for i, m in d["markers"].items()}, d.get("marker_size_m", MARKER_M),
-                   d.get("samples") or [], d.get("registration") or {}, d.get("points") or {}, d.get("roi"))
+                   d.get("samples") or [], d.get("registration") or {}, d.get("points") or {}, d.get("roi"),
+                   d.get("skipped") or [])
 
     def save(self, path: Path = GRID_FILE) -> None:
         path.parent.mkdir(exist_ok=True)
@@ -112,7 +124,8 @@ class Grid:
                            f"marker {ids[min(1, len(ids) - 1)]}, metres. samples = tool tip touched on grid points; "
                            "registration = grid -> arm (x_arm = R x_grid + t)",
             "marker_size_m": self.size, "markers": self.markers, "samples": self.samples,
-            "registration": self.registration, "points": self.points, "roi": self.roi}, sort_keys=False))
+            "registration": self.registration, "points": self.points, "roi": self.roi,
+            "skipped": self.skipped}, sort_keys=False))
 
 
 @dataclass
@@ -155,6 +168,26 @@ def world_view(img: np.ndarray, grid: Grid | None = None, dets: dict[int, np.nda
     lo = np.clip(np.floor(poly.min(0)) - pad_px, 0, [w - 1, h - 1]).astype(int)
     hi = np.clip(np.ceil(poly.max(0)) + pad_px, 1, [w, h]).astype(int)
     return WorldView(H, poly, (int(lo[0]), int(lo[1]), int(hi[0]), int(hi[1])), seen)
+
+
+def draw_targets(img: np.ndarray, grid: Grid, view: WorldView, current: str | None = None) -> np.ndarray:
+    """Touch targets on the world image: green = touched, grey = skipped, yellow = still to do; the current one
+    gets a large red cross-hair and its label."""
+    out = img.copy()
+    Hi = np.linalg.inv(view.H)
+    k = max(1, round(img.shape[1] / 640))
+    done = {s.get("target") for s in grid.samples}
+    for t in grid.targets():
+        u, v = (int(round(c)) for c in _apply(Hi, [t["grid"]])[0])
+        color = (0, 200, 0) if t["id"] in done else (150, 150, 150) if t["id"] in grid.skipped else (0, 220, 255)
+        cv2.circle(out, (u, v), 3 * k, color, -1)
+        cv2.circle(out, (u, v), 3 * k, (0, 0, 0), 1)
+        if t["id"] == current:
+            cv2.circle(out, (u, v), 14 * k, (0, 0, 255), 2 * k)
+            cv2.drawMarker(out, (u, v), (0, 0, 255), cv2.MARKER_CROSS, 44 * k, k)
+            cv2.putText(out, t["label"], (u + 16 * k, v - 16 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * k, (255, 255, 255), 3 * k)
+            cv2.putText(out, t["label"], (u + 16 * k, v - 16 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * k, (0, 0, 255), k)
+    return out
 
 
 def draw(img: np.ndarray, grid: Grid, dets: dict[int, np.ndarray], step: float = 0.05, pad: float = 0.05) -> np.ndarray:

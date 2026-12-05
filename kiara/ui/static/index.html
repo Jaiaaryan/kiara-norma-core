@@ -40,7 +40,7 @@
   body[data-tab=teach] #camwrist, body[data-tab=calib][data-cam=world] #camwrist, body[data-tab=calib][data-cam=wrist] #camworld { display: none; }
   body[data-tab=calib] #viewopts { display: none; }
   .page { display: none; } body[data-tab=operate] .page[data-page=operate], body[data-tab=teach] .page[data-page=teach],
-  body[data-tab=calib] .page[data-page=calib] { display: grid; }
+  body[data-tab=calib] .page[data-page=calib], body[data-tab=calls] .page[data-page=calls] { display: grid; }
   .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; color: var(--muted); font-size: 12px; }
   .row label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
   .readout { font-family: var(--mono); font-size: 12px; color: var(--ink); }
@@ -51,7 +51,7 @@
   .steps { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; margin-top: 8px; }
   .steps div { text-align: center; font-family: var(--mono); font-size: 11px; padding: 4px 0; border: 1px solid var(--line); border-radius: 4px; }
   .steps small { display: block; color: var(--muted); font-size: 10px; }
-  #calls { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; }
+  #calls { list-style: none; margin: 0; padding: 0; max-height: 75vh; overflow: auto; }
   #calls li { border-bottom: 1px solid var(--line); padding: 8px 2px; }
   #calls .head { display: flex; gap: 8px; align-items: baseline; }
   #calls .tool { font-family: var(--mono); font-weight: 600; }
@@ -76,6 +76,12 @@
   ol.proc h3 { font-size: 13px; margin: 1px 0 2px; font-weight: 600; }
   ol.proc p { margin: 0; color: var(--muted); font-size: 12px; }
   ol.proc .row { margin-top: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .chips button { padding: 2px 7px; font-size: 11px; font-family: var(--mono); }
+  .chips button.skipped { color: var(--muted); text-decoration: line-through; }
+  .chips button.sel { outline: 2px solid var(--err); outline-offset: 1px; }
+  .chips .gap { flex-basis: 100%; height: 0; }
+  #tname { color: var(--ink); font-size: 13px; }
   .msg { font-family: var(--mono); font-size: 12px; margin-top: 8px; white-space: pre-wrap; min-height: 1.4em; }
   .msg.err { color: var(--err); }
   progress { width: 140px; accent-color: var(--accent); }
@@ -92,6 +98,7 @@
   <button data-tab="operate">Operate</button>
   <button data-tab="teach">Teach table grid</button>
   <button data-tab="calib">Calibrate cameras</button>
+  <button data-tab="calls">Tool calls</button>
 </nav>
 <main>
   <section class="panel">
@@ -120,8 +127,11 @@
         <table class="kv" id="state"><tr><td>status</td><td>loading…</td></tr></table>
         <div class="steps" id="steps"></div>
       </section>
+    </div>
+
+    <div class="page stack" data-page="calls">
       <section class="panel">
-        <h2>Tool calls (MCP)</h2>
+        <h2>Tool calls from the chat (MCP)</h2>
         <ul id="calls"><li class="empty">No tool calls yet. Ask the chat to look at the table.</li></ul>
       </section>
     </div>
@@ -143,11 +153,17 @@
             <div class="row"><button id="torqueoff" class="warn">Release torque</button></div>
           </li>
           <li id="t3">
-            <h3>Touch the marker centres</h3>
-            <p>Close the jaws, put the tip on a marker's centre cross, press its button. At least 3 markers.</p>
+            <h3>Touch the points shown on the camera image</h3>
+            <p>Close the jaws and put the tip on the point with the red cross-hair, then press the button. Centres
+              first, then the corners of each black square. At least 3; more points give a better fit.</p>
             <div class="row readout" id="tipline">tool tip: …</div>
-            <div class="row" id="touches"></div>
-            <div class="row"><button id="clear">Clear touches</button></div>
+            <div class="row"><strong id="tname">…</strong><span id="tcount"></span></div>
+            <div class="row">
+              <button id="there">Tip is on it: record</button>
+              <button id="skip">Can't reach it: skip</button>
+            </div>
+            <div class="chips" id="touches"></div>
+            <div class="row"><button id="clear">Clear all touches</button></div>
           </li>
           <li id="t4">
             <h3>Fit and install</h3>
@@ -216,7 +232,7 @@ const cam = () => $('ccam').value;
 
 // --- tabs --------------------------------------------------------------------------------------
 function setTab(name) {
-  if (!['operate', 'teach', 'calib'].includes(name)) name = 'operate';
+  if (!['operate', 'teach', 'calib', 'calls'].includes(name)) name = 'operate';
   document.body.dataset.tab = name;
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   history.replaceState(null, '', '#' + name);
@@ -227,6 +243,9 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => setTab(b.
 window.addEventListener('hashchange', () => setTab(location.hash.slice(1)));
 setTab(location.hash.slice(1));
 
+let sel = null;      // touch target shown with the red cross-hair
+let picked = false;  // true when the user chose it by hand; otherwise it follows the next open target
+
 // --- camera feeds ------------------------------------------------------------------------------
 function feed(role, everyMs) {
   const img = $(role);
@@ -234,7 +253,8 @@ function feed(role, everyMs) {
   function load() {
     // the calibration tab shows the plain picture with the chessboard detection of the chosen camera
     const q = tab() === 'calib' ? `overlay=0&grid=0&roi=0&chess=${cam() === role ? 1 : 0}`
-                                : `overlay=${on('overlay')}&grid=${on('grid')}&roi=${on('roi')}&chess=0`;
+                                : `overlay=${on('overlay')}&grid=${on('grid')}&roi=${on('roi')}&chess=0`
+                                  + (tab() === 'teach' && role === 'world' && sel ? `&target=${sel}` : '');
     img.src = `/ui/frame/${role}.jpg?${q}&t=${Date.now()}`;
   }
   img.onload = next; img.onerror = () => setTimeout(load, 1500);
@@ -287,23 +307,32 @@ async function pollTeach() {
     $('gridinfo').textContent = `Grid from markers ${ids.join(', ')}. In view now: ${t.markers_in_view.join(', ') || 'none'}. `
       + 'Measure again only if a marker was moved.';
     const res = t.registration.residual_mm || [];
-    let n = 0;
-    for (const id of ids) {
-      const i = t.samples.findIndex(s => s.label === `marker ${id}`);
+    if (!picked || !t.targets.some(x => x.id === sel)) { sel = t.next; picked = false; }
+    const cur = t.targets.find(x => x.id === sel);
+    const n = t.targets.filter(x => x.state === 'touched').length;
+    const nskip = t.targets.filter(x => x.state === 'skipped').length;
+    $('tname').textContent = cur ? `Now: ${cur.label}` + (cur.state !== 'todo' ? ` (${cur.state}; record to redo)` : '') : 'All points are touched or skipped';
+    $('tcount').textContent = `${n} touched, ${nskip} skipped, ${t.targets.length - n - nskip} to do`;
+    $('there').disabled = $('skip').disabled = !cur;
+    let lastMarker = null;
+    for (const x of t.targets) {
+      const m = x.id.split('c')[0];
+      if (lastMarker && m !== lastMarker && !x.id.includes('c')) { /* centres share the first line */ }
+      if (x.id.includes('c') && m !== lastMarker) { const g = document.createElement('span'); g.className = 'gap'; touches.append(g); }
+      lastMarker = m;
       const b = document.createElement('button');
-      b.textContent = i < 0 ? `Tip is on marker ${id}` : `Marker ${id} touched · redo`;
-      if (i >= 0) { b.classList.add('done'); n++; }
-      b.onclick = async () => {
-        const r = await call(`/ui/teach/touch?marker=${id}`, 'teachmsg');
-        if (r) $('teachmsg').textContent = `${r.label}: arm x ${r.arm[0].toFixed(3)}, y ${r.arm[1].toFixed(3)} m` + (r.warning ? `\nwarning: ${r.warning}` : '');
-        pollTeach();
-      };
+      b.textContent = x.id + (x.residual_mm != null ? ` ${x.residual_mm.toFixed(1)}mm` : '');
+      b.title = `${x.label}: ${x.state}`;
+      if (x.state === 'touched') b.classList.add('done');
+      if (x.state === 'skipped') b.classList.add('skipped');
+      if (x.id === sel) b.classList.add('sel');
+      b.onclick = () => { sel = x.id; picked = true; pollTeach(); };
       touches.append(b);
     }
     mark('t3', n >= t.min_samples);
     mark('t4', t.installed);
     $('fitinfo').textContent = res.length
-      ? t.samples.map((s, i) => `${s.label}: ${res[i].toFixed(1)} mm`).join(' · ')
+      ? `${res.length} touches, worst ${Math.max(...res).toFixed(1)} mm, mean ${(res.reduce((a, b) => a + b, 0) / res.length).toFixed(1)} mm`
         + ` · size ratio ${t.registration.scale.toFixed(3)} · ${t.installed ? 'installed' : `not installed (needs ${t.min_samples} touches within ${t.agree_mm} mm)`}`
       : (t.installed ? 'A mapping from an earlier fit is installed.' : 'Not fitted yet.');
     const names = Object.entries(t.points);
@@ -337,13 +366,23 @@ $('torqueoff').onclick = async () => {
 $('torqueon').onclick = async () => {
   if (await call('/ui/torque?enabled=1', 'teachmsg')) { $('teachmsg').textContent = 'torque on: the arm holds its pose'; mark('t5', true); mark('t2', false); }
 };
+$('there').onclick = async () => {
+  const r = await call(`/ui/teach/touch?target=${sel}`, 'teachmsg');
+  if (r) { $('teachmsg').textContent = `${r.label}: arm x ${r.arm[0].toFixed(3)}, y ${r.arm[1].toFixed(3)} m` + (r.warning ? `\nwarning: ${r.warning}` : ''); picked = false; }
+  pollTeach();
+};
+$('skip').onclick = async () => {
+  const r = await call(`/ui/teach/skip?target=${sel}`, 'teachmsg');
+  if (r) { $('teachmsg').textContent = `${r.label}: skipped as unreachable`; picked = false; }
+  pollTeach();
+};
 $('fit').onclick = async () => {
   const r = await call('/ui/teach/fit', 'teachmsg');
   if (r) $('teachmsg').textContent = r.message;
   pollTeach();
 };
 $('clear').onclick = async () => {
-  if (confirm('Forget all touches?') && await call('/ui/teach/clear', 'teachmsg')) $('teachmsg').textContent = 'touches cleared';
+  if (confirm('Forget all touches and skips?') && await call('/ui/teach/clear', 'teachmsg')) $('teachmsg').textContent = 'touches cleared';
   pollTeach();
 };
 $('psave').onclick = async () => {

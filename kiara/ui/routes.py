@@ -19,7 +19,7 @@ from kiara.detection.dark_objects import draw
 from kiara.mapping.table_homography import TableMapping
 from kiara.camcal import intrinsics
 from kiara.markers import teach
-from kiara.markers.grid import Grid, draw as draw_grid, world_view
+from kiara.markers.grid import Grid, draw as draw_grid, draw_targets, world_view
 from kiara.markers.table_tags import detect
 from kiara.toolcalls.recorder import RECORDER
 
@@ -38,7 +38,7 @@ def index() -> FileResponse:
 _world: dict = {"box": None, "size": None, "view": None}
 
 
-def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool) -> bytes:
+def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool, target: str = "") -> bytes:
     img = _cam.grab(role)
     view = world_view(img) if role == "world" else None
     out = img
@@ -55,6 +55,8 @@ def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool) -> byte
             out = mapping.draw_grid(out)
         elif view:  # not tied to the arm yet: show the marker grid
             out = draw_grid(out, Grid.load(), detect(img))
+    if role == "world" and target and view:
+        out = draw_targets(out, Grid.load(), view, target)
     if role == "world":
         cut = bool(roi and view)
         if cut:
@@ -68,10 +70,10 @@ def _frame(role: str, overlay: bool, grid: bool, roi: bool, chess: bool) -> byte
 
 
 @router.get("/ui/frame/{role}.jpg")
-async def frame(role: str, overlay: int = 1, grid: int = 1, roi: int = 0, chess: int = 0) -> Response:
+async def frame(role: str, overlay: int = 1, grid: int = 1, roi: int = 0, chess: int = 0, target: str = "") -> Response:
     if role not in ("world", "wrist"):
         raise HTTPException(404, "camera is 'world' or 'wrist'")
-    data = await anyio.to_thread.run_sync(_frame, role, bool(overlay), bool(grid), bool(roi), bool(chess))
+    data = await anyio.to_thread.run_sync(_frame, role, bool(overlay), bool(grid), bool(roi), bool(chess), target)
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
@@ -126,8 +128,13 @@ def teach_grid(reset: int = 0) -> dict:
 
 
 @router.post("/ui/teach/touch")
-def teach_touch(marker: int) -> dict:
-    return _run(teach.touch, marker)
+def teach_touch(target: str) -> dict:
+    return _run(teach.touch, target)
+
+
+@router.post("/ui/teach/skip")
+def teach_skip(target: str, skipped: int = 1) -> dict:
+    return _run(teach.skip, target, bool(skipped))
 
 
 @router.post("/ui/teach/fit")

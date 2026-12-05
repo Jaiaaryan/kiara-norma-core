@@ -143,7 +143,7 @@ Everything above is also in the console at http://127.0.0.1:8030 (`bash scripts/
 
 1. *Measure grid from markers*: only needed the first time or after a marker moved (it asks before dropping touches).
 2. Hold the arm, press *Release torque* (it asks first; the arm drops when released).
-3. Put the closed jaw tip on a marker's centre cross and press *Tip is on marker N*. The button turns green. Repeat for at least 3 markers.
+3. The world image shows every touch point (marker centres, then the 4 corners of each black square: 20 in all) and a red cross-hair on the current one. Put the closed jaw tip on it and press *Tip is on it: record*; if the arm cannot get there press *Can't reach it: skip*. The next point is selected automatically; click a chip to pick or redo one. Residuals update after every touch. At least 3 points; more is better.
 4. *Fit and install*: shows each touch's residual and the arm/grid size ratio. Installs the mapping when every touch is within 8 mm. A bad touch can be redone by pressing its button again.
 5. *Hold torque* when done.
 6. *Save point at the tool tip*: type a name, put the tip on the spot, press. Points are listed with grid and arm coordinates.
