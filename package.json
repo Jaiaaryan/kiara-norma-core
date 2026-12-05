@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "concurrently -k -n web,sim -c yellow,cyan \"next dev\" \"npm run sim\"",
     "dev:web": "next dev",
-    "sim": "cd sim && PYTHONPATH=. uv run uvicorn benchsim.server:app --port 8765",
+    "sim": "cd sim && uv run python -m uvicorn benchsim.server:app --port 8765",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit"

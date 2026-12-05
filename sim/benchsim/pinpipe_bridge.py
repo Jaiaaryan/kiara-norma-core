@@ -91,10 +91,14 @@ class PinPipeBridge:
             self.links, self.skipped = {}, {}
             for a in self.cfg["arms"]:
                 bus = str((a.get("hardware") or {}).get("bus") or "")
-                if bus in by_serial:
-                    self.links[a["name"]] = by_serial[bus]
-                else:
+                robot = by_serial.get(bus)
+                if robot is None:
                     self.skipped[a["name"]] = f"bus {bus or 'none'} is not in sim/pinpipe/robots.json"
+                elif not robots.file_for(robot, "table_to_robot").exists():   # one calibrated arm is enough to start
+                    self.skipped[a["name"]] = (f"'{robot}' is not calibrated: run 'python calibrate_robot.py "
+                                               f"--robot {robot}' in sim/pinpipe")
+                else:
+                    self.links[a["name"]] = robot
             if not self.links:
                 raise RuntimeError("; ".join(f"{n}: {w}" for n, w in self.skipped.items()) or "no arms configured")
             self.pipe = pipeline.PinPipeline(list(self.links.values()))
