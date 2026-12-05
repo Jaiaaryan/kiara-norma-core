@@ -13,9 +13,9 @@ drivers:
     # Empty formats = Station's legacy order: MJPEG, highest fps, LOWEST resolution (that gave 298x224).
     # Ask for the largest mode first; fall back to raw YUV / Apple 420v if MJPEG is not offered.
     formats:
-      - max@maxfps,mjpeg
-      - max@maxfps,yuyv
-      - max@maxfps,420v
+      - format: max@maxfps,mjpeg
+      - format: max@maxfps,yuyv
+      - format: max@maxfps,420v
     frame-skip: 0
     codec: vp8
     keyframe-interval: 1s

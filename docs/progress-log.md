@@ -24,3 +24,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-04T22:16Z | P3 | World camera: detect the 4 ArUco table markers, fit metric table plane + camera pose (f 144 px, 36 cm, 44 deg), register to arm (estimate), find_markers MCP tool | | | (this commit) |
 | 2026-12-05T10:08Z | P0 | Cameras re-plugged: new ids; CameraClient re-resolves roles (world = most table markers) | | | (this commit) |
 | 2026-12-05T10:09Z | P0 | station.yaml: ask cameras for their largest mode (Station default picked lowest resolution at max fps -> 298x224); needs Station restart | | | (this commit) |
+| 2026-12-05T10:10Z | P0 | station.yaml: formats entries are {format: ...} objects (Station config schema) | | | (this commit) |
