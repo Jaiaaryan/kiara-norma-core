@@ -131,7 +131,7 @@ Until the link is taught, the UI overlay shows the marker grid in grid coordinat
 
 ## Doing it from the web UI (2026-12-05)
 
-Everything above is also in the console at http://127.0.0.1:8030 (`bash scripts/run-mcp.sh`), so it is repeatable without a shell.
+Everything above is also in the console at http://127.0.0.1:8030 (`bash scripts/run-mcp.sh`, which stops a previous copy of itself on the port first), so it is repeatable without a shell. The console has three tabs: **Operate** (both cameras, arm state, tool calls), **Teach table grid** and **Calibrate cameras**; each procedure tab is a numbered list of steps that tick off as they are done and shows only the camera it needs.
 
 **Cameras panel**
 

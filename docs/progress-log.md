@@ -29,3 +29,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T10:15Z | P0 | World camera at its best mode: 1920x1080@30 unresized (same scale as 1440x1080, wider view); 1080p-aware detection, UI, look, wrist ref | | | (this commit) |
 | 2026-12-05T10:29Z | P3 | Marker grid on the table (origin marker 0, +X to marker 1), teach CLI to tie it to the arm by touching marker centres, UI shows the grid | | | (this commit) |
 | 2026-12-05T11:07Z | P2/P3 | UI: grid and work-area crop toggles, teaching panel (touch markers, fit, named points, torque), chessboard camera calibration panel; world detections limited to the work area | | | (this commit) |
+| 2026-12-05T11:23Z | P2/P3 | UI in three tabs (Operate, Teach table grid, Calibrate cameras) with numbered steps; run-mcp.sh stops its previous copy; clear message when the arm is not calibrated in Station | | | (this commit) |

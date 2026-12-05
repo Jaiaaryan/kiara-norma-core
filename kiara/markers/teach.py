@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 import cv2
 import yaml
 
-from kiara.arm.client import ArmClient
+from kiara.arm.client import ArmClient, ArmError
 from kiara.camera.client import CameraClient
 from kiara.config.settings import REPO_ROOT
 from kiara.mapping.table_homography import DEFAULT_PATH as H_FILE
@@ -47,7 +47,11 @@ def _need_grid() -> Grid:
 
 
 def _tip() -> tuple[float, float, float, str | None]:
-    p = ArmClient().state()["pose"]["position"]
+    state = ArmClient().state()
+    if not state.get("pose"):  # the IK service gives no pose for an arm whose servo arcs are not frozen in Station
+        raise ArmError("not_calibrated", "the arm reports no pose: calibrate it in the Station UI "
+                                         "(Calibration page, Auto Calibrate, Freeze)")
+    p = state["pose"]["position"]
     warn = (f"tool tip reads z {p['z'] * 1000:.0f} mm; is it touching the table?"
             if abs(p["z"]) > TABLE_Z_M else None)
     return p["x"], p["y"], p["z"], warn
@@ -124,7 +128,7 @@ def fit() -> dict:
                        "from the marker grid + taught touches", "camera": "world",
         "image_size": [img.shape[1], img.shape[0]], "H_pixel_to_table": H.tolist(),
         "n_points": reg["n_samples"], "residual_mm_mean": sum(reg["residual_mm"]) / reg["n_samples"],
-        "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": str(GRID_FILE.relative_to(REPO_ROOT))},
+        "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": f"calibration/{GRID_FILE.name}"},
         sort_keys=False))
     _overlay(grid, img, dets)
     out |= {"installed": True, "message": f"installed {H_FILE.name} (markers in view: {sorted(dets)})"}
@@ -211,7 +215,7 @@ def main() -> None:
         else:
             clear()
             print("taught samples cleared")
-    except TeachError as e:
+    except (TeachError, ArmError) as e:
         raise SystemExit(str(e)) from e
 
 
