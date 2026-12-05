@@ -185,7 +185,8 @@ def teach_skip(target: str, skipped: int = 1) -> dict:
 
 @router.post("/ui/teach/fit")
 def teach_fit() -> dict:
-    return _run(teach.fit)
+    view = _lock_get()  # the markers may be hidden by the arm right now: use their stored positions
+    return _run(teach.fit, view.H if view else None)
 
 
 @router.post("/ui/teach/clear")

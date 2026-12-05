@@ -144,7 +144,7 @@ Everything above is also in the console at http://127.0.0.1:8030 (`bash scripts/
 1. *Measure grid from markers*: only needed the first time or after a marker moved (it asks before dropping touches).
 2. Hold the arm, press *Release torque* (it asks first; the arm drops when released).
 3. The world image shows every touch point (marker centres, then the 4 corners of each black square: 20 in all) and a red cross-hair on the current one. Put the closed jaw tip on it and press *Tip is on it: record*; if the arm cannot get there press *Can't reach it: skip*. The next point is selected automatically; click a chip to pick or redo one. Residuals update after every touch. At least 3 points; more is better.
-4. *Fit and install*: shows each touch's residual and the arm/grid size ratio. Installs the mapping when every touch is within 8 mm. A bad touch can be redone by pressing its button again.
+4. *Fit and install*: shows each touch's residual and the arm/grid size ratio. With 6 or more touches the fit is affine (it also takes up the arm reading distances a few percent long). Installs the mapping when the touches fit with rms within 12 mm and the worst within 20 mm. A bad touch can be redone by pressing its button again.
 5. *Hold torque* when done.
 6. *Save point at the tool tip*: type a name, put the tip on the spot, press. Points are listed with grid and arm coordinates.
 
@@ -155,3 +155,16 @@ Everything above is also in the console at http://127.0.0.1:8030 (`bash scripts/
 3. Enter the measured square size and press *Calibrate*. Target RMS below 0.5 px. The three worst views are listed; if the RMS is high, *Clear views* and shoot again.
 
 Output: `calibration/{world,wrist}_cam.yaml` (K, distortion, RMS). Corner pixels are kept in `data/calib/<camera>/views.json`; the JPEGs next to it are gitignored. The intrinsics are not yet applied to the grid mapping (lens distortion is still ignored there); that is the next step once both cameras are calibrated.
+
+### First taught fit (2026-12-05)
+
+All 20 points touched by hand-guiding the closed jaw tip (torque off). Result installed as `calibration/world_table_homography.yaml`:
+
+| | |
+|---|---|
+| Fit | affine, 20 touches, rms 9.2 mm, worst 16.7 mm |
+| Rigid fit of the same touches | rms 21.7 mm, worst 31.7 mm |
+| Arm vs markers | the arm reads distances 6 % (one axis) to 10 % (other axis) long; the 80 mm marker sides read 78–96 mm |
+| Correction made | the arm readings of `m3c3` and `m3c4` were swapped (touched in the opposite order; 74 / 85 mm residuals before, 17 / 6 mm after). Noted on both samples in `table_grid.yaml` |
+
+The size error is in the arm's own pose readout (servo arcs mapped onto the URDF joint ranges, hand-guided poses far from vertical), not in the camera or the markers. Not yet checked by driving the arm to a marker.

@@ -36,3 +36,4 @@ Timestamps are UTC. Newest at the bottom. One entry per step: phase, what was do
 | 2026-12-05T11:46Z | P3 | Teach tab: marker positions are fixed once from a clear view instead of re-detected every frame (no overlay jitter while the arm covers markers); Re-detect button | | | (this commit) |
 | 2026-12-05T11:49Z | P3 | Fixed marker positions are stored opportunistically from any clear world frame and kept across restarts; page reloads itself when the server has a newer copy | | | (this commit) |
 | 2026-12-05T11:52Z | P3 | UI: camera panel stays in place while the steps scroll | | | (this commit) |
+| 2026-12-05T12:03Z | P3 | First taught grid -> arm fit installed: affine, 20 touches, rms 9.2 mm, worst 16.7 mm; arm reads distances 6-10% long; m3c3/m3c4 readings swapped back | | | (this commit) |

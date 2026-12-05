@@ -22,6 +22,7 @@ from kiara.config.settings import CALIB_DIR
 from kiara.markers.table_tags import MARKER_M, TablePlane, _apply, _rigid, _square, detect
 
 GRID_FILE = CALIB_DIR / "table_grid.yaml"
+AFFINE_MIN_SAMPLES = 6
 
 
 def _rot(deg: float) -> np.ndarray:
@@ -82,15 +83,21 @@ class Grid:
         return H
 
     def fit_arm(self) -> dict:
-        """Rotation and offset grid -> arm from the taught samples. Residuals mean something from 3 samples on."""
+        """Grid -> arm from the taught samples: x_arm = R x_grid + t. With fewer than 6 samples R is a rotation;
+        from 6 on it is a free 2x2 matrix (affine), which also takes up the arm reading distances a few percent
+        long or short. Residuals mean something from 3 samples on."""
         if len(self.samples) < 2:
             raise ValueError("need at least two taught points")
         g = np.array([s["grid"] for s in self.samples], float)
         a = np.array([s["arm"] for s in self.samples], float)
-        R, t = _rigid(g, a)
+        if len(g) >= AFFINE_MIN_SAMPLES:
+            M, *_ = np.linalg.lstsq(np.c_[g, np.ones(len(g))], a, rcond=None)
+            R, t, model = M[:2].T, M[2], "affine"
+        else:
+            (R, t), model = _rigid(g, a), "rigid"
         res = np.linalg.norm((R @ g.T).T + t - a, axis=1) * 1000
         scale = float(np.sqrt(((a - a.mean(0)) ** 2).sum() / ((g - g.mean(0)) ** 2).sum()))  # 1.0 = arm agrees on size
-        self.registration = {"R": R.tolist(), "t": t.tolist(), "n_samples": len(g),
+        self.registration = {"model": model, "R": R.tolist(), "t": t.tolist(), "n_samples": len(g),
                              "residual_mm": [float(r) for r in res], "scale": scale}
         return self.registration
 
@@ -99,13 +106,14 @@ class Grid:
         return float(p[0]), float(p[1])
 
     def to_grid(self, x: float, y: float) -> tuple[float, float]:
-        p = np.array(self.registration["R"]).T @ (np.array([x, y]) - self.registration["t"])
+        p = np.linalg.solve(np.array(self.registration["R"]), np.array([x, y]) - self.registration["t"])
         return float(p[0]), float(p[1])
 
-    def pixel_to_arm(self, dets: dict[int, np.ndarray]) -> np.ndarray:
+    def pixel_to_arm(self, dets: dict[int, np.ndarray] | None, H: np.ndarray | None = None) -> np.ndarray:
+        """Homography pixel -> arm table point, through the markers in `dets` or a stored pixel -> grid H."""
         A = np.eye(3)
         A[:2, :2], A[:2, 2] = self.registration["R"], self.registration["t"]
-        return A @ self.pixel_to_grid(dets)
+        return A @ (self.pixel_to_grid(dets) if H is None else H)
 
     @classmethod
     def load(cls, path: Path = GRID_FILE) -> "Grid | None":

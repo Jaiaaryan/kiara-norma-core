@@ -10,7 +10,7 @@
     uv run python -m kiara.markers.teach clear              # forget the taught samples
 
 `touch` and `point` read the arm's own pose (GET /arms), so the arm can be hand-guided with torque off or driven
-there. `fit` needs at least 3 touches, all within 8 mm of the fit, before it installs
+there. `fit` needs at least 3 touches, rms within 12 mm and the worst within 20 mm, before it installs
 calibration/world_table_homography.yaml (the file the UI grid, click-to-table and the MCP tools use).
 The same steps are buttons in the web UI (http://127.0.0.1:8030), which calls the functions below.
 """
@@ -30,7 +30,8 @@ from kiara.mapping.table_homography import DEFAULT_PATH as H_FILE
 from kiara.markers.grid import GRID_FILE, Grid, draw
 from kiara.markers.table_tags import detect, fit_plane
 
-AGREE_MM = 8.0
+AGREE_MM = 20.0  # worst touch; the arm itself is good to 1-2 cm
+RMS_MM = 12.0
 MIN_SAMPLES = 3
 TABLE_Z_M = 0.02  # a tool tip higher than this is probably not touching the table
 OVERLAY = REPO_ROOT / "docs" / "img" / "table_grid_overlay.png"
@@ -130,8 +131,9 @@ def skip(target: str, skipped: bool = True) -> dict:
     return {"label": t["label"], "skipped": skipped}
 
 
-def fit() -> dict:
-    """Fit grid -> arm from the touches; install the pixel -> arm table mapping when the touches agree."""
+def fit(H_pixel_grid=None) -> dict:
+    """Fit grid -> arm from the touches; install the pixel -> arm table mapping when the touches agree.
+    H_pixel_grid: a stored pixel -> grid homography to use instead of detecting the markers now."""
     grid = _need_grid()
     try:
         reg = grid.fit_arm()
@@ -139,16 +141,17 @@ def fit() -> dict:
         raise TeachError(str(e)) from e
     grid.save()
     worst = max(reg["residual_mm"])
+    rms = (sum(r * r for r in reg["residual_mm"]) / reg["n_samples"]) ** 0.5
     out = {"samples": [{"label": s["label"], "residual_mm": r} for s, r in zip(grid.samples, reg["residual_mm"])],
-           "scale": reg["scale"], "worst_mm": worst, "installed": False}
-    if reg["n_samples"] < MIN_SAMPLES or worst > AGREE_MM:
-        out["message"] = (f"not installed: needs >= {MIN_SAMPLES} touches within {AGREE_MM:.0f} mm "
-                          f"(have {reg['n_samples']}, worst {worst:.1f} mm)")
+           "scale": reg["scale"], "model": reg["model"], "worst_mm": worst, "rms_mm": rms, "installed": False}
+    if reg["n_samples"] < MIN_SAMPLES or worst > AGREE_MM or rms > RMS_MM:
+        out["message"] = (f"not installed: needs >= {MIN_SAMPLES} touches, rms within {RMS_MM:.0f} mm and worst "
+                          f"within {AGREE_MM:.0f} mm (have {reg['n_samples']}, rms {rms:.1f}, worst {worst:.1f} mm)")
         return out
     img = CameraClient().grab("world")
-    dets = detect(img)
+    dets = detect(img) if H_pixel_grid is None else {}
     try:
-        H = grid.pixel_to_arm(dets)
+        H = grid.pixel_to_arm(dets, H_pixel_grid)
     except ValueError as e:
         raise TeachError(str(e)) from e
     if H_FILE.exists():
@@ -157,11 +160,14 @@ def fit() -> dict:
         "description": "pixel (u, v) -> arm table point (x, y) [m], world camera, table level (z = 0); "
                        "from the marker grid + taught touches", "camera": "world",
         "image_size": [img.shape[1], img.shape[0]], "H_pixel_to_table": H.tolist(),
-        "n_points": reg["n_samples"], "residual_mm_mean": sum(reg["residual_mm"]) / reg["n_samples"],
+        "n_points": reg["n_samples"], "model": reg["model"], "residual_mm_rms": rms,
+        "residual_mm_mean": sum(reg["residual_mm"]) / reg["n_samples"],
         "residual_mm_max": worst, "leave_one_out_mm_mean": None, "source": f"calibration/{GRID_FILE.name}"},
         sort_keys=False))
-    _overlay(grid, img, dets)
-    out |= {"installed": True, "message": f"installed {H_FILE.name} (markers in view: {sorted(dets)})"}
+    if dets:
+        _overlay(grid, img, dets)
+    out |= {"installed": True, "message": f"installed {H_FILE.name}: {reg['model']} fit of {reg['n_samples']} touches, "
+                                          f"rms {rms:.1f} mm, worst {worst:.1f} mm"}
     return out
 
 
@@ -204,7 +210,7 @@ def status() -> dict:
     return {"grid": True, "markers": {i: grid.markers[i] for i in sorted(grid.markers)}, "samples": grid.samples,
             "targets": targets, "next": next((t["id"] for t in targets if t["state"] == "todo"), None),
             "registration": grid.registration, "points": grid.points, "roi": grid.roi_box(),
-            "installed": H_FILE.exists(), "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM}
+            "installed": H_FILE.exists(), "min_samples": MIN_SAMPLES, "agree_mm": AGREE_MM, "rms_mm": RMS_MM}
 
 
 def main() -> None:

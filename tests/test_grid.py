@@ -70,3 +70,13 @@ def test_touch_targets_are_centres_then_corners():
     assert np.allclose(by_id["m1"], g.markers[1]["center"])
     for k in range(1, 5):  # corners sit half a diagonal of the 80 mm square from the centre
         assert abs(np.linalg.norm(np.subtract(by_id[f"m2c{k}"], by_id["m2"])) - 0.04 * np.sqrt(2)) < 1e-6
+
+
+def test_affine_fit_takes_up_a_stretched_arm():
+    g = make_grid()
+    M, t = np.array([[-1.08, 0.03], [-0.02, -1.05]]), np.array([0.30, 0.20])
+    for x in g.targets()[:10]:
+        g.samples.append({"target": x["id"], "label": x["label"], "grid": x["grid"], "arm": (M @ x["grid"] + t).tolist()})
+    reg = g.fit_arm()
+    assert reg["model"] == "affine" and max(reg["residual_mm"]) < 0.01 and 1.04 < reg["scale"] < 1.09
+    assert np.allclose(g.to_grid(*g.to_arm(0.1, 0.2)), [0.1, 0.2])

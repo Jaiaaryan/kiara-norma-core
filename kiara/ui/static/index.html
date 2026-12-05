@@ -346,7 +346,7 @@ async function pollTeach() {
     mark('t4', t.installed);
     $('fitinfo').textContent = res.length
       ? `${res.length} touches, worst ${Math.max(...res).toFixed(1)} mm, mean ${(res.reduce((a, b) => a + b, 0) / res.length).toFixed(1)} mm`
-        + ` · size ratio ${t.registration.scale.toFixed(3)} · ${t.installed ? 'installed' : `not installed (needs ${t.min_samples} touches within ${t.agree_mm} mm)`}`
+        + ` · ${t.registration.model || 'rigid'} fit, arm/grid size ratio ${t.registration.scale.toFixed(3)} · ${t.installed ? 'installed' : `not installed yet (press Fit and install; needs rms within ${t.rms_mm} mm, worst within ${t.agree_mm} mm)`}`
       : (t.installed ? 'A mapping from an earlier fit is installed.' : 'Not fitted yet.');
     const names = Object.entries(t.points);
     mark('t6', names.length);
