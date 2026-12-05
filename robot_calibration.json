@@ -1,0 +1,13 @@
+{
+  "created": "2026-12-05T15:55:54",
+  "source": "Inbetriebnahme des Follower-Arms am 05.12.2026 (Adapter 5B3E090139), nicht neu gemessen. Motor 2: beide Anschläge von Hand gemessen (933 bis 3042, 185,4 Grad bei 184,7 Grad laut URDF). Motoren 1 und 3 bis 7: Mitte des Bereichs bei 2048 Schritten, wie ihn die Servo-Offsets der NormaCore-Station-Kalibrierung legen, Breite laut URDF; von Hand wurden dort nicht beide Anschläge erreicht.",
+  "ticks_at_limits": {
+    "1": [1037, 3059],
+    "2": [933, 3042],
+    "3": [900, 3196],
+    "4": [905, 3191],
+    "5": [134, 3962],
+    "6": [1024, 3072],
+    "7": [113, 3983]
+  }
+}

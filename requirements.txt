@@ -1,0 +1,5 @@
+# Entwickelt mit Python 3.10 unter Windows
+numpy
+opencv-python
+scipy
+pyserial
