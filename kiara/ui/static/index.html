@@ -306,6 +306,10 @@ async function pollTeach() {
     const ids = Object.keys(t.markers);
     $('gridinfo').textContent = `Grid from markers ${ids.join(', ')}. In view now: ${t.markers_in_view.join(', ') || 'none'}. `
       + 'Measure again only if a marker was moved.';
+    if (!t.targets) {  // this page is newer than the running server
+      $('tname').textContent = 'The server is running older code: run bash scripts/run-mcp.sh again, then reload this page';
+      return;
+    }
     const res = t.registration.residual_mm || [];
     if (!picked || !t.targets.some(x => x.id === sel)) { sel = t.next; picked = false; }
     const cur = t.targets.find(x => x.id === sel);
