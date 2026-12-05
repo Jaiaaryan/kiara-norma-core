@@ -224,6 +224,10 @@ function AiCfg() {
         <input type="checkbox" className="check" checked={s.simGroundTruth} onChange={(e) => s.set({ simGroundTruth: e.target.checked })} /> sim: plan + pin positions from ground truth (test the robot
         without vision)
       </label>
+      <label className="flex items-center gap-2 mt-1">
+        <input type="checkbox" className="check" checked={s.realCameras} onChange={(e) => s.set({ realCameras: e.target.checked })} /> real: use the top camera + AI vision (off: plan
+        and pin positions from the twin, no cameras, no meter readings)
+      </label>
     </Section>
   );
 }

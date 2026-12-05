@@ -103,9 +103,9 @@ export function loopBlocker(b = useBench.getState(), cams = useSettings.getState
   if (b.scene.board.id !== "automation_hat") return "Select the Automation HAT board in Settings.";
   if (b.state.mode === "real") {
     if (!b.state.hardware?.connected || !b.state.hardware.arms.length) return "Connect the physical ElRobots (Settings -> Real robot).";
-    if (!b.aiConfigured) return "Configure OpenAI for physical camera readings and repairs.";
+    if (!b.aiConfigured && useSettings.getState().realCameras) return "Configure OpenAI for physical camera readings and repairs.";
     // The WiFi top camera (cameras.overview.real.url) covers the board and the multimeter; USB cameras are optional.
-    const topCam = !!b.scene.cameras.overview?.real?.url;
+    const topCam = !!b.scene.cameras.overview?.real?.url || !useSettings.getState().realCameras;
     if (!topCam && (!cams.overview.enabled || !cams.overview.deviceId)) return "Assign the overview USB camera in Settings.";
     if (!topCam && (!b.scene.instruments?.dmm?.scpi || !useSettings.getState().useInstrumentApi) && (!cams.dmm.enabled || !cams.dmm.deviceId)) return "Assign the multimeter USB camera in Settings.";
   }

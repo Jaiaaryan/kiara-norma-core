@@ -52,7 +52,10 @@ const isSim = () => (useBench.getState().state?.mode ?? "sim") === "sim";
 /** Demo run (presentation / fast loop): sim ground truth + instrument interface, no AI vision. Set by generatePlan / runPlan. */
 let demoMode = false;
 let reuseMeterSetup = false;
-const groundTruth = () => isSim() && (demoMode || useSettings.getState().simGroundTruth || useBench.getState().aiConfigured === false);
+/** Real robot without cameras (default; Settings -> AI -> "real: use cameras" turns vision on): plan + pin positions
+ *  from the twin's board model, no camera or AI vision at all; meter readings stay empty. Tests the arm motion. */
+const noVision = () => !isSim() && !useSettings.getState().realCameras;
+const groundTruth = () => noVision() || (isSim() && (demoMode || useSettings.getState().simGroundTruth || useBench.getState().aiConfigured === false));
 
 // ------------------------------------------------------------------------------------------ bench capabilities
 const sceneNow = () => useBench.getState().scene;
@@ -63,7 +66,7 @@ export const dmmHasApi = () => sceneNow()?.instruments?.dmm?.has_api !== false;
 const useApi = () => useSettings.getState().useInstrumentApi || demoMode;
 /** A camera role exists on this bench and is enabled in the settings. */
 const camOn = (role: CameraRole) => Boolean(sceneNow()?.cameras?.[role]) && useSettings.getState().cameras[role].enabled;
-const aiVision = () => !demoMode && (isSim() ? useSettings.getState().aiReadInSim : true);
+const aiVision = () => !demoMode && !noVision() && (isSim() ? useSettings.getState().aiReadInSim : true);
 /** Honest name of where an interface reading comes from. */
 const apiName = () => (!isSim() ? "SCPI" : dmmHasApi() ? "sim interface" : "sim truth (this meter has no interface, on the real bench the camera reads it)");
 
@@ -423,8 +426,11 @@ async function verifyContact(m: Measurement) {
     await sleep(250);
     const st = await simGet<SimState>("/api/state");
     if (st.ground_fault) throw new Error(st.ground_fault.msg);
-    const sigSw = st.arms[sigArm]?.probe?.switch,
-      refSw = st.arms[refArm]?.probe?.switch;
+    // Real arms have no contact sensor yet: the guarded descent to press depth counts as contact (skills._touched),
+    // the meter reading (when there is one) confirms it.
+    const real = !isSim();
+    const sigSw = real || st.arms[sigArm]?.probe?.switch,
+      refSw = real || st.arms[refArm]?.probe?.switch;
     let fl = { floating: true, why: `${!refSw ? "black" : "red"} probe contact switch open` };
     if (sigSw && refSw) {
       // Demo still requires simulated physical contact on the intended terminals.
@@ -521,6 +527,7 @@ export async function recordTimeline(m: Measurement): Promise<Timeline> {
 
 /** Capture timestamps before OCR, so request latency never becomes relay timing. */
 export async function recordTimelineFromCamera(m: Measurement, seconds: number): Promise<Timeline> {
+  if (noVision()) throw new Error("real run without cameras: no meter timeline");
   const viaTop = !camOn("dmm") && topCamSeesDmm();
   if (!camOn("dmm") && !viaTop) throw new Error("No camera sees the multimeter: put it in the top camera's view");
   const video = isSim() || viaTop ? null : await startUsb("dmm");
@@ -920,7 +927,7 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; v
       ai = fallbackPlan("", { fromSpec: true, interval: opts.verification?.interval, visual: !groundTruth() });
       source = opts.verification ? "verification" : "spec";
     } else if (groundTruth()) {
-      log("info", "Sim ground-truth mode: plan from the board netlist");
+      log("info", isSim() ? "Sim ground-truth mode: plan from the board netlist" : "Real run without cameras: plan + pin positions from the twin's board model");
       ai = fallbackPlan(prompt, { fromSpec });
       source = "netlist";
     } else
