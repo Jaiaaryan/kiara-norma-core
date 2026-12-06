@@ -268,6 +268,14 @@ def _holder_frame(grip: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
     tz /= np.linalg.norm(tz)
     Rt = np.column_stack([np.cross(d, tz), d, tz])
     tt = R @ np.array(grip["bore_front"]) / 1000.0 + t
+    fit = grip.get("tool_fit")
+    if fit:   # pin pipeline: the probe sits where the arm's calibration fitted the needle (tip + direction)
+        d = np.asarray(fit["axis"], float)
+        d /= np.linalg.norm(d)
+        tz = tz - (tz @ d) * d
+        tz /= np.linalg.norm(tz)
+        Rt = np.column_stack([np.cross(d, tz), d, tz])
+        tt = np.asarray(fit["offset"], float) - grip["tip_y"] * d
     return R, t, Rt, tt
 
 
@@ -633,13 +641,14 @@ def build_scene(cfg: dict | None = None, board_id: str | None = None, _anchors: 
     for arm in cfg["arms"]:
         p = f"{arm['name']}/"
         tool = cfg["tools"][arm["tool"]]
-        children, meshes = _robot_tree(p, tool, cfg["gripper"], arm.get("color"))
+        grip = {**cfg["gripper"], **({"tool_fit": arm["tool_fit"]} if arm.get("tool_fit") else {})}
+        children, meshes = _robot_tree(p, tool, grip, arm.get("color"))
         if not meshes_added:
             for m in meshes:
                 asset.append(m)
             meshes_added = True
         base = ET.SubElement(wb, "body", name=f"{p}base", pos=f([arm["base"][0], arm["base"][1], arm["base"][2]]),
-                             quat=f(yaw_quat(arm["yaw_deg"])))
+                             quat=f(mat2quat(np.array(arm["base_rot"])) if arm.get("base_rot") else yaw_quat(arm["yaw_deg"])))
         for c in children:
             base.append(c)
         # needle bite: a sharp needle pressed onto solder/plating doesn't skate. MuJoCo's soft contacts let a tilted

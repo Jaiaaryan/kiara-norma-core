@@ -44,6 +44,10 @@ TOOL_GAP_MM = 8.0            # und so weit die beiden Werkzeuge (letztes Stück 
 DESCENT_SPEED = 0.2          # rad/s beim Absenken und Zurückziehen
 JOG_PATH_ERROR_MM = 1.0      # maximale Abweichung von der geraden Werkzeugbahn
 JOG_TRIM_RADIUS_MM = 9.0     # Korrekturen bleiben in Zielnähe
+CONE_RINGS_DEG = (10.0, 20.0, 30.0)  # Neigungen der Nadel, die probe(cone_deg=...) durchprobiert (je 8 Richtungen)
+GOOD_GAP_MM = 60.0           # mehr Abstand zum anderen Arm bringt bei der Wahl der Richtung nichts mehr
+TIP_SKIP_MM = 20.0           # die untersten mm der Nadeln zählen bei der Wahl nicht (die Spitzen sind sich nah, gewollt)
+TILT_COST_MM = 0.3           # 1 Grad Neigung kostet so viel wie 0,3 mm Abstand (senkrecht bleibt Standard)
 SAFETY = True                # False (Twin im Real-Modus): keine Tisch-, Seitwärts- und Arm-Abstandsprüfungen
 
 
@@ -196,9 +200,72 @@ class PinPipeline:
                                 f"{arm.name} käme {other_name} auf {d:.0f} mm nahe "
                                 f"(erlaubt: {gap:.0f} mm). {other_name} zuerst zurückziehen.")
 
-    def _plan(self, arm: Arm, start, hover: np.ndarray, contact: np.ndarray) -> dict:
-        """Wegpunkte von start über den Punkt über dem Ziel bis zum Ziel."""
-        top = arm.model.ik(hover)
+    def _gap(self, arm: Arm, q, others) -> float:
+        """Kleinster Abstand (mm) der Glieder ab dem Schultergelenk zu den anderen Armen, abzüglich
+        des verlangten Abstands (Werkzeug zu Werkzeug TOOL_GAP_MM, sonst ARM_GAP_MM)."""
+        def trim(sk):   # Nadel ohne die untersten TIP_SKIP_MM
+            sk = sk.copy()
+            v = sk[-2] - sk[-1]
+            n = float(np.linalg.norm(v))
+            if n > TIP_SKIP_MM + 1:
+                sk[-1] = sk[-1] + v * (TIP_SKIP_MM / n)
+            return sk
+
+        mine = trim(arm.skeleton(q))
+        others = [(name, trim(theirs)) for name, theirs in others]
+        best = math.inf
+        for _, theirs in others:
+            for i in range(1, len(mine) - 1):
+                for j in range(1, len(theirs) - 1):
+                    tools = i == len(mine) - 2 and j == len(theirs) - 2
+                    d = _segment_distance(mine[i], mine[i + 1], theirs[j], theirs[j + 1])
+                    best = min(best, d - (TOOL_GAP_MM if tools else ARM_GAP_MM))
+        return best
+
+    def _choose_direction(self, arm: Arm, surface: np.ndarray, hover_mm: float, cone_deg: float):
+        """Nadelrichtung (Roboterkoordinaten) im Kegel von cone_deg um senkrecht nach unten, mit der
+        der Arm über dem Ziel und am Ziel möglichst weit vom anderen Arm wegbleibt. Senkrecht, solange
+        der Abstand reicht. Liefert (Richtung, Neigung in Grad, Abstand in mm oder None)."""
+        down = np.array([0.0, 0.0, -1.0])
+        others = [(o.name, o.skeleton(o.way[-1])) for o in self.arms.values() if o is not arm]
+        if cone_deg <= 0 or not others:
+            return down, 0.0, None
+        dirs = [(down, 0.0)]
+        for t in CONE_RINGS_DEG:
+            if t > cone_deg + 1e-6:
+                break
+            tr = math.radians(t)
+            for k in range(8):
+                a = k * math.pi / 4
+                dirs.append((np.array([math.sin(tr) * math.cos(a), math.sin(tr) * math.sin(a), -math.cos(tr)]), t))
+        best = None
+        seed = arm.model.ik(surface).angles   # Normalhaltung senkrecht; die geneigten Lösungen starten dort (schnell)
+        for d, t in dirs:
+            at = arm.model.ik(surface, direction=d, seed=seed)
+            if not at.reachable or at.tilt_deg > 5.0:
+                continue
+            d = arm.model.fk(at.angles)[1]          # die Richtung, die der Arm wirklich schafft
+            d = d / np.linalg.norm(d)
+            t = math.degrees(math.acos(float(np.clip(-d[2], -1, 1))))
+            if t > cone_deg + 1.0:
+                continue
+            top = arm.model.ik(surface - d * (hover_mm / 1000.0 / math.cos(math.radians(t))), direction=d,
+                               seed=at.angles)
+            if not top.reachable or top.tilt_deg > 2.0:
+                continue
+            gap = min(self._gap(arm, at.angles, others), self._gap(arm, top.angles, others))
+            score = min(gap, GOOD_GAP_MM) - TILT_COST_MM * t
+            if best is None or score > best[0]:
+                best = (score, d, t, gap)
+            if t == 0.0 and gap >= GOOD_GAP_MM:
+                break   # senkrecht ist schon weit genug weg
+        if best is None:
+            return down, 0.0, None
+        return best[1], best[2], best[3]
+
+    def _plan(self, arm: Arm, start, hover: np.ndarray, contact: np.ndarray, direction=(0.0, 0.0, -1.0)) -> dict:
+        """Wegpunkte von start über den Punkt über dem Ziel bis zum Ziel (Nadel zeigt in direction)."""
+        top = arm.model.ik(hover, direction=direction)
         if not top.reachable:
             raise PipelineError(f"{arm.name}: Punkt über dem Ziel nicht erreichbar "
                                 f"(es fehlen {top.position_error * 1000:.0f} mm)")
@@ -241,7 +308,9 @@ class PinPipeline:
         down = [step.angles for step in descent] if line is None else [top.angles] + line
         down_tips = np.concatenate([tips_between(arm.model, a, b)
                                     for a, b in zip(down[:-1], down[1:])])
-        sideways = float(np.linalg.norm(down_tips[:, :2] - contact[:2], axis=1).max() * 1000)
+        axis = (contact - hover) / max(float(np.linalg.norm(contact - hover)), 1e-9)   # Abweichung von der Geraden
+        rel = down_tips - contact
+        sideways = float(np.linalg.norm(rel - np.outer(rel @ axis, axis), axis=1).max() * 1000)
         if SAFETY and sideways > MAX_SIDEWAYS_MM:
             raise PipelineError(f"{arm.name}: Beim Absenken würde die Spitze {sideways:.0f} mm "
                                 "seitlich ausweichen.")
@@ -284,19 +353,31 @@ class PinPipeline:
         arm.way.extend(np.asarray(q, dtype=float) for q in waypoints)
 
     def probe(self, name: str, x_mm: float, y_mm: float, contact_mm: float,
-              hover_mm: float = 20.0, press_mm: float = 0.0, speed=None) -> dict:
+              hover_mm: float = 20.0, press_mm: float = 0.0, speed=None, cone_deg: float = 0.0,
+              keep_direction: bool = False) -> dict:
         """Spitze von oben auf den Punkt (x_mm, y_mm) in contact_mm Höhe setzen.
 
-        Der Arm fährt erst hover_mm darüber und senkt sich dann senkrecht ab,
-        press_mm tiefer als die angegebene Höhe (Andruck). Es gibt keinen
-        Berührungssensor: "angekommen" heißt, die Sollhöhe ist erreicht."""
+        Der Arm fährt erst hover_mm darüber und senkt sich dann entlang der Nadel ab,
+        press_mm tiefer als die angegebene Höhe (Andruck). Mit cone_deg darf die Nadel
+        bis so weit gegen die Senkrechte geneigt sein; gewählt wird die Richtung, mit der
+        der Arm am weitesten vom anderen Arm wegbleibt (_choose_direction). keep_direction:
+        Richtung wie gerade (Nachsetzen). Es gibt keinen Berührungssensor: "angekommen"
+        heißt, die Sollhöhe ist erreicht."""
         arm = self.arms[name]
         with self.lock:
+            surface = table_to_robot(arm.cal, x_mm, y_mm, contact_mm)
+            if keep_direction:
+                d = arm.model.fk(arm.way[-1])[1]
+                d = d / np.linalg.norm(d)
+                gap = None
             if arm.down:
                 self._retract(arm)
-            contact = table_to_robot(arm.cal, x_mm, y_mm, contact_mm - press_mm)
-            hover = table_to_robot(arm.cal, x_mm, y_mm, contact_mm + hover_mm)
-            plan = self._plan(arm, arm.way[-1], hover, contact)
+            if not keep_direction:
+                d, _, gap = self._choose_direction(arm, surface, hover_mm, cone_deg)
+            cos_t = max(-float(d[2]), 0.5)
+            contact = surface + d * (press_mm / 1000.0 / cos_t)
+            hover = surface - d * (hover_mm / 1000.0 / cos_t)
+            plan = self._plan(arm, arm.way[-1], hover, contact, direction=d)
             self._drive(arm, plan["approach"], speed)
             if plan["streamed"]:
                 self._stream(arm, plan["descent"])
@@ -308,7 +389,8 @@ class PinPipeline:
             return {"arm": name, "tip_mm": [float(tx), float(ty)],
                     "height_mm": height_above_table(arm.cal, tip),
                     "off_target_mm": float(np.linalg.norm(tip - contact) * 1000),
-                    "tilt_deg": float(plan["tilt_deg"]), "lowest_mm": float(plan["lowest_mm"])}
+                    "tilt_deg": float(plan["tilt_deg"]), "lowest_mm": float(plan["lowest_mm"]),
+                    "gap_mm": None if gap is None else float(gap)}
 
     def _retract(self, arm: Arm) -> None:
         """Den Weg des Absenkens rückwärts bis über das Ziel."""

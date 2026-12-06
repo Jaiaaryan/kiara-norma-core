@@ -182,6 +182,8 @@ pinpipe:            # real.driver: pinpipe (sim/benchsim/pinpipe_bridge.py -> si
   hover_mm: 20               # the tip first stops this far above the point, then goes straight down
   press_mm: 1.0              # ... to this far below the nominal contact height (no contact sensor on the arms)
   zoom: true                 # two Claude requests per point: find the board, then the pin on a full-resolution crop
+  end_z_mm: 5                # end position of a probe this far above the pin (Automation HAT screw terminals: park higher)
+  cone_deg: 30               # needle may lean up to this far from vertical; picks the direction that keeps the arms apart
 
 motion:
   vmax: [1.4, 1.4, 1.6, 1.8, 2.2, 2.2, 2.6]
@@ -195,5 +197,5 @@ motion:
   retract_speed: 0.08         # m/s back out along the probe axis
   servo_kp: 40
   overtravel: 0.003
-  max_tilt_deg: 10            # probe axis may lean up to this far from vertical (cone)
+  max_tilt_deg: 30            # probe axis may lean up to this far from vertical (cone)
   safety_margin: 0.004

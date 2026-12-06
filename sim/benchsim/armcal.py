@@ -48,7 +48,8 @@ def apply_armcal(cfg: dict) -> dict:
     for a in cfg["arms"]:
         c = cal.get(a["name"])
         arms.append({**a, "base": c["base"], "yaw_deg": c["yaw_deg"], "yaw_scale": c.get("yaw_scale", 1.0),
-                     "taught": {k: c[k] for k in ("time", "rms_mm", "max_mm", "n", "source") if k in c}} if c else a)
+                     "taught": {k: c[k] for k in ("time", "rms_mm", "max_mm", "n", "source") if k in c},
+                     **{k: c[k] for k in ("base_rot", "tool_fit") if k in c}} if c else a)
     return {**cfg, "arms": arms}
 
 

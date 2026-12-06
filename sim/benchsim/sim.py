@@ -513,7 +513,7 @@ class Simulator:
             mujoco.mj_forward(self.model, self.data)
         for a in fresh["arms"]:
             link = getattr(self.hw, "links", {}).get(a["name"]) if self.hw is not None else None
-            if link is not None:
+            if hasattr(link, "yaw_scale"):   # Station links; the pin pipeline maps arm -> robot name (str)
                 link.yaw_scale = float(a.get("yaw_scale", 1.0))
         self.sync_from_real()
         if "arms" in keys:

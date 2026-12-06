@@ -591,6 +591,37 @@ class TopCamTracker:
             tmpl = cv2.imread(str(tp))
             self.matcher = BoardMatcher(tmpl, tuple(self.sim.board["size"]))
         self.hist.clear()
+        self.others = None           # other boards' matchers, built lazily (auto-detect)
+        self.miss = 0
+
+    def _other_matchers(self) -> list:
+        """Every other board with a top template: tried when the current board is not on the desk."""
+        if self.others is None:
+            from .boards import load_board
+            self.others = []
+            for tp in sorted((CONFIG_DIR / "templates").glob("*_top.png")):
+                bid = tp.name[: -len("_top.png")]
+                if bid == self.sim.board["id"]:
+                    continue
+                try:
+                    self.others.append((bid, BoardMatcher(cv2.imread(str(tp)), tuple(load_board(bid)["size"]))))
+                except Exception:
+                    pass
+        return self.others
+
+    def _detect_other(self, img, R, t) -> dict | None:
+        """Current board lost for a few frames: try one other board per frame; on a hit load it into the twin."""
+        others = self._other_matchers()
+        if not others or self.miss < 3 or any(c.traj is not None for c in self.sim.ctrl.values()):
+            return None
+        bid, m = others[self.miss % len(others)]
+        hit = m.match(img, self.cal, R, t, self.board_z_mm())   # z of the current board: close enough to find it
+        if hit is None or hit["inliers"] < 15:
+            return None
+        self.sim.log("topcam", f"board detected: {bid} ({hit['inliers']} inliers) -> twin")
+        self.sim.load(bid)
+        self.reload()
+        return hit
 
     def board_z_mm(self) -> float:
         fx = self.sim.meta["fixture"]
@@ -641,7 +672,9 @@ class TopCamTracker:
         R, t, used = pose_from_markers(img, self.cal)
         st = {"state": "ok", "t": time.time(), "markers_used": used, "cam_pos_mm": (-R.T @ t).round(1).tolist()}
         if self.matcher is None:
-            self.status = {**st, "state": "no_template"}
+            self.miss += 1
+            if self._detect_other(img, R, t) is None:
+                self.status = {**st, "state": "no_template"}
             return self.status
         z = self.board_z_mm()
         m = None
@@ -656,6 +689,11 @@ class TopCamTracker:
             self.roi = (int(max(0, x0 - pad)), int(max(0, y0 - pad)), int(min(w, x1 + pad)), int(min(h, y1 + pad)))
         else:
             self.roi = None
+        if m is None:
+            self.miss += 1
+            m = self._detect_other(img, R, t)
+        else:
+            self.miss = 0
         if m is None:
             self.hist.clear()
             self.status = {**st, "state": "board_not_found"}

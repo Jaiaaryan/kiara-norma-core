@@ -25,7 +25,7 @@ PINPIPE = Path(__file__).resolve().parents[1] / "pinpipe"
 if str(PINPIPE) not in sys.path:   # flat modules (they also run as stand-alone scripts)
     sys.path.insert(0, str(PINPIPE))
 
-DEFAULTS = {"hover_mm": 20.0, "press_mm": 1.0, "zoom": True}
+DEFAULTS = {"hover_mm": 20.0, "press_mm": 1.0, "zoom": True, "cone_deg": 30.0, "end_z_mm": 0.0}
 CONFIG = Path(__file__).resolve().parents[1] / "config"
 # Checkerboard inner corners in pipeline table mm (calibrate_table.py: 9x6 inner corners, 25 mm, origin at a corner)
 CHECKER = {"nx": 9, "ny": 6, "square_mm": 25.0}
@@ -94,6 +94,14 @@ def twin_bases(cfg: dict) -> dict[str, dict]:
         return {}
     fx = cfg["fixture"]
     fa = math.radians(fx.get("yaw_deg", 0.0))
+    top = float(fx["size"][2])   # sheet plane = fixture top (world z)
+    # pivot where the fit is exact: the checkerboard centre (the arms were touch-calibrated there), at board height
+    piv_f = np.asarray((fx.get("checker") or {}).get("center") or [0.0, 0.0], float) * 1000
+
+    def rz(a):
+        return np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1.0]])
+
+    offsets = load_offsets(cfg)
     out = {}
     for a in cfg["arms"]:
         robot = by_serial.get(str((a.get("hardware") or {}).get("bus") or ""))
@@ -101,21 +109,49 @@ def twin_bases(cfg: dict) -> dict[str, dict]:
         if robot is None or not p.exists():
             continue
         cal = json.loads(p.read_text())
-        th, (bx, by, _bz) = cal["theta"], cal["translation"]
-        # robot origin and +x axis in table mm -> fixture mm -> world m
-        c, s_ = math.cos(th), math.sin(th)
-        org_t = np.array([c * -bx + s_ * -by, -s_ * -bx + c * -by]) * 1000
-        fwd_t = np.array([c, -s_])
-        R = np.array([[math.cos(phi), -math.sin(phi)], [math.sin(phi), math.cos(phi)]])
-        Rf = np.array([[math.cos(fa), -math.sin(fa)], [math.sin(fa), math.cos(fa)]])
-        org_w = np.asarray(fx["pos"][:2], float) + Rf @ ((R @ org_t + shift) / 1000)
-        fwd_w = Rf @ R @ fwd_t
-        urdf_w = org_w - fwd_w * BASE_YAW_AXIS_URDF_Y   # URDF origin sits 42.5 mm behind the yaw axis
-        yaw = math.degrees(math.atan2(fwd_w[1], fwd_w[0])) - 90.0   # URDF +y is the robot's forward
-        out[a["name"]] = {"base": [round(float(urdf_w[0]), 4), round(float(urdf_w[1]), 4), a["base"][2]],
+        th, b = cal["theta"], np.asarray(cal["translation"], float)
+        tilt = np.asarray(cal.get("tilt") or [0.0, 0.0], float)
+        # The pipeline's model (calibrate_robot.py): robot m -> table: xy_t = Rz(-th) (p.xy - b.xy),
+        # h = p.z - b.z - tilt . xy_t. Not rigid (tilt is a shear), so the twin gets the nearest rotation, exact at the
+        # pivot. Then table -> fixture (marker fit phi, shift) -> world. Same chain as the real arm's IK, so the
+        # mirrored twin needle lands where the pipeline aims the real one.
+        Rt2 = rz(-th)[:2, :2]
+        L = np.eye(3)
+        L[:2, :2] = Rt2
+        L[2, :2] = -tilt @ Rt2
+
+        def robot_to_world(pr):
+            xy_t = Rt2 @ (pr[:2] - b[:2])                       # m
+            h = pr[2] - b[2] - tilt @ xy_t
+            f_mm = rz(phi)[:2, :2] @ (xy_t * 1000) + shift
+            w = np.asarray(fx["pos"][:2], float) + rz(fa)[:2, :2] @ (f_mm / 1000)
+            return np.array([w[0], w[1], top + h])
+
+        Lw = rz(phi + fa) @ L
+        U, _, Vt = np.linalg.svd(Lw)
+        Rw = U @ np.diag([1, 1, np.linalg.det(U @ Vt)]) @ Vt
+        piv_t = np.linalg.inv(rz(phi)[:2, :2]) @ (piv_f - shift) / 1000          # pivot in table m
+        h0 = float((cfg.get("pinpipe") or {}).get("pivot_height_mm", 16.5)) / 1000   # ~ board top (the HAT)
+        piv_r = np.array([*(rz(th)[:2, :2] @ piv_t + b[:2]), b[2] + tilt @ piv_t + h0])
+        t_w = robot_to_world(piv_r) - Rw @ piv_r
+        # Settings -> Arm offsets: the pipeline aims the model tip at target + offset, so the real tip = model tip -
+        # offset. Shift the twin arm by -offset (table mm -> world) so its needle shows where the real one is.
+        off = np.asarray(offsets.get(a["name"], [0.0, 0.0, 0.0]), float)
+        t_w = t_w - np.array([*(rz(phi + fa)[:2, :2] @ off[:2]), off[2]]) / 1000
+        # URDF frame in the pipeline's robot frame: p_robot = Rz(-90) (p_urdf - (0, Y, 0)) (elrobot_kinematics.py)
+        Rr = rz(-math.pi / 2)
+        R_urdf = Rw @ Rr
+        o_urdf = t_w + Rw @ Rr @ np.array([0.0, -BASE_YAW_AXIS_URDF_Y, 0.0])
+        fwd = R_urdf[:, 1]   # URDF +y is the robot's forward
+        yaw = math.degrees(math.atan2(fwd[1], fwd[0])) - 90.0
+        out[a["name"]] = {"base": [round(float(v), 5) for v in o_urdf], "base_rot": np.round(R_urdf, 6).tolist(),
                           "yaw_deg": round((yaw + 180) % 360 - 180, 2), "robot": robot,
+                          # fitted tool (needle tip + direction in the Gripper_Base link frame): replaces the holder model's
+                          "tool_fit": {"offset": [float(v) for v in cal["tool_offset"]],
+                                       "axis": [float(v) for v in cal.get("tool_axis", [0.0, 1.0, 0.0])]},
                           "rms_mm": cal.get("rms_mm"), "time": cal.get("created")}
     return out
+
 
 
 class PinPipeBridge:
@@ -291,14 +327,16 @@ class PinPipeBridge:
         if frame != "fixture":
             raise self._error("pin pipeline: probe needs frame='fixture'")
         tx, ty = self.to_table(x, y)
-        contact = self.board_top_mm() + max(0.0, height_mm)
+        contact = self.board_top_mm() + max(0.0, height_mm) + float(self.opts["end_z_mm"])   # park higher
         ox, oy, oz = self.offsets.get(arm, [0.0, 0.0, 0.0])
         res = await self._call(self.pipe.probe, self._robot(arm), tx + ox, ty + oy, contact + oz,
-                               hover_mm=float(self.opts["hover_mm"]), press_mm=float(self.opts["press_mm"]))
+                               hover_mm=float(self.opts["hover_mm"]), press_mm=float(self.opts["press_mm"]),
+                               cone_deg=float(self.opts["cone_deg"]))
         fx, fy = self.to_fixture(res["tip_mm"][0] - ox, res["tip_mm"][1] - oy)   # real tip = model tip - offset
         return {"ok": True, "arm": arm, "target_fixture_mm": [round(x, 2), round(y, 2)],
                 "tcp_fixture_mm": [round(fx, 2), round(fy, 2)], "touched": True,
-                "plan": {"tilt_deg": round(res["tilt_deg"], 1)},
+                "plan": {"tilt_deg": round(res["tilt_deg"], 1),
+                         "arm_gap_mm": None if res.get("gap_mm") is None else round(res["gap_mm"], 1)},
                 "contact_height_mm": round(res["height_mm"] - self.board_top_mm(), 2),
                 "probe": {"force_n": 0.0, "switch": True, "compression_mm": 0.0},
                 "off_target_mm": round(res["off_target_mm"], 2),
@@ -337,7 +375,7 @@ class PinPipeBridge:
         fx, fy = self.to_fixture(tip[0], tip[1])
         tx, ty = self.to_table(fx + dx_mm, fy + dy_mm)
         await self._call(self.pipe.probe, robot, tx, ty, float(tip[2]) + float(self.opts["press_mm"]),
-                         hover_mm=max(float(lift_mm), 5.0), press_mm=float(self.opts["press_mm"]))
+                         hover_mm=max(float(lift_mm), 5.0), press_mm=float(self.opts["press_mm"]), keep_direction=True)
         return {"ok": True, "arm": arm, "touched": True, "probe": {"force_n": 0.0, "switch": True, "compression_mm": 0.0}}
 
     async def skill_check_pair(self, signal: dict, references: list[dict], frame: str = "fixture") -> dict:

@@ -1,0 +1,30 @@
+{
+ "id": "proto_shield",
+ "name": "Arduino Prototype Shield v.5 (blank perfboard, no measurements)",
+ "size": [53.3, 68.6],
+ "thickness": 1.6,
+ "soldermask": "#13507c",
+ "silk": "#f4f4f0",
+ "finish": "tin",
+ "ground_clip": "J3.2",
+ "components": [
+  {"ref": "J1", "type": "header", "gender": "female", "pos": [3.5, 56.0], "rot": 90, "pins": 8, "label_side": "none"},
+  {"ref": "J2", "type": "header", "gender": "female", "pos": [3.5, 35.0], "rot": 90, "pins": 8, "label_side": "none"},
+  {"ref": "J3", "type": "header", "gender": "female", "pos": [17.5, 66.0], "rot": 0, "pins": 5, "labels": ["5V", "GND", "", "", ""], "nets": ["5V", "GND", "", "", ""], "label_side": "none"},
+  {"ref": "J4", "type": "header", "gender": "female", "pos": [37.0, 63.0], "rot": 0, "pins": 5, "label_side": "none"},
+  {"ref": "J5", "type": "header", "gender": "female", "pos": [49.0, 55.0], "rot": 90, "pins": 6, "label_side": "none"},
+  {"ref": "J6", "type": "header", "gender": "female", "pos": [47.5, 36.0], "rot": 90, "pins": 8, "label_side": "none"},
+  {"ref": "S1", "type": "button", "pos": [44.0, 25.0], "rot": 0, "size": [6.0, 6.0, 5.0]},
+  {"ref": "RESET", "type": "button", "pos": [42.0, 6.0], "rot": 0, "size": [6.0, 6.0, 5.0]},
+  {"ref": "LED1", "type": "led", "pos": [3.0, 27.0], "rot": 0, "size": [3.0, 3.0, 4.0], "color": "#e8e8e8", "label": "LED1"},
+  {"ref": "LED2", "type": "led", "pos": [43.0, 17.0], "rot": 0, "size": [3.0, 3.0, 4.0], "color": "#e8e8e8", "label": "LED2"},
+  {"ref": "H1", "type": "mounting_hole", "pos": [5.0, 21.0], "radius": 1.6},
+  {"ref": "H2", "type": "mounting_hole", "pos": [21.0, 64.5], "radius": 1.6}
+ ],
+ "silkscreen": [
+  {"text": "Prototype Shield v.5", "pos": [26.0, 64.0], "size": 1.8},
+  {"text": "SOIC", "pos": [10.0, 9.0], "size": 1.6},
+  {"text": "ICSP", "pos": [5.0, 9.0], "size": 1.4}
+ ],
+ "nets": {"GND": {"type": "dc", "v": 0.0}, "5V": {"type": "dc", "v": 0.0}}
+}

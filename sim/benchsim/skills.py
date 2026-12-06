@@ -186,6 +186,13 @@ class Skills:
         # IK pick the axis freely inside the cone, else a few fixed directions on the cone rim.
         cands = [(down, 0.0), (down, max(0.0, cone - 1.0))] + \
             [(a, 0.0) for a in tilted_axes(base_xy, xy, cone, steps=1, away_xy=away_xy)[1:]]
+        if away_xy is not None and np.linalg.norm(away_xy - xy) < 0.06:
+            # the other probe sits close: lean the wrist away from it first (rim of the cone), the two arms
+            # then come in from opposite sides; straight down only if that fails
+            a = (away_xy - xy) / (np.linalg.norm(away_xy - xy) + 1e-9)
+            t = math.radians(cone)
+            lean = [(np.array([a[0] * math.sin(t * f), a[1] * math.sin(t * f), -math.cos(t * f)]), 0.0) for f in (1.0, 0.5)]
+            cands = lean + cands
         side_pref = None
         if not holder:
             # Turn a jaw-held carrier's key side away from the other arm's work zone.

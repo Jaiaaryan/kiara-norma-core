@@ -2,7 +2,7 @@
 // Agent loop: code -> deploy -> probe -> measure -> judge -> (fix -> deploy -> measure ...) until the hardware agrees with the spec.
 import { create } from "zustand";
 import { deployDut, getDut, resetDut, type DeployResult } from "./dut";
-import { aiPost, askOperator, evaluate, generatePlan, runPlan, stopRun, SKILL_TEXT } from "./executor";
+import { aiPost, askOperator, evaluate, generatePlan, planFromVibe, runPlan, stopRun, SKILL_TEXT, type VibeTest } from "./executor";
 import { expectedInterval, recordWindow, setRecordOverride, type Step, type Timeline } from "./plan";
 import { useBench, useSettings } from "./store";
 import { simGet } from "./sim";
@@ -20,6 +20,8 @@ export interface PiProgram {
   groundPad?: string; // follow-up: GND terminal for the black probe (board pad id)
   recordS?: number; // follow-up: meter recording length
   explanation?: string; // follow-up: what the AI changed
+  test?: VibeTest | null; // robot test written by the coding agent together with the code
+  cycle?: Dwell[]; // one cycle of the probed relay in the twin (regular toggles too)
 }
 
 /** Record window + number of complete dwells a pattern run must show. */
@@ -206,18 +208,29 @@ export async function startLoop(opts: { demo?: boolean; resetDemo?: boolean; pro
     if (cancelled) return;
     S().set({ phase: "plan", message: "Compiling relay checks from the specification" });
     if (!useBench.getState().connected || useBench.getState().state?.estop) throw new Error("The bench is unavailable. Reconnect and check the E-stop.");
-    const dwells = opts.program?.dwells;
+    // Vibe: the coding agent wrote the robot test too; the fixed spec plan is only the fallback
+    const given = opts.program?.test ? planFromVibe(opts.program.test, opts.program.pattern ?? "") : null;
+    if (opts.program?.test && !given) useBench.getState().addLog("warn", "AI robot test unusable (unknown terminals): using the standard relay test");
+    const dwells = opts.program?.dwells ?? (given ? opts.program?.cycle : undefined);
     const pw = dwells?.length ? patternWindow(dwells) : null;
     setRecordOverride(opts.program?.recordS ?? pw?.window ?? null);
     const plan = await generatePlan({
-      fromSpec: true, demo: fast,
+      fromSpec: true, demo: fast, given,
       verification: opts.program ? { interval: opts.program.interval ?? undefined, relay, duty: opts.program.duty, pattern: Boolean(pw), groundPad: opts.program.groundPad } : undefined,
     });
-    if (!plan || plan.measurements.length !== 1) throw new Error("The Automation HAT needs a single relay measurement.");
+    if (!plan || (!given && plan.measurements.length !== 1)) throw new Error("The Automation HAT needs a single relay measurement.");
     if (cancelled) return;
-    const [relayM] = plan.measurements;
+    const relayM = plan.measurements.find((m) => m.signal_kind === "switching") ?? plan.measurements[0];
+    if (!relayM) {
+      // AI test with pointings only: run the robot, nothing to judge
+      await runPlan({ demo: fast, report: false, onStep: statusForStep });
+      if (cancelled) return;
+      if (useBench.getState().stepStatus.includes("error")) throw new Error("The robot run did not complete. Check the log.");
+      S().set({ phase: "done", message: "Robot test done (no measurement in the plan)" });
+      return;
+    }
     const target = expectedInterval(relayM);
-    if (target == null && !pw) throw new Error("The relay specification needs a toggle interval.");
+    if (target == null && !pw && relayM.signal_kind === "switching") throw new Error("The relay specification needs a toggle interval.");
     let passed: Timeline | null = null;
     await runPlan({
       demo: fast,
@@ -243,18 +256,18 @@ export async function startLoop(opts: { demo?: boolean; resetDemo?: boolean; pro
           }
           patchIteration({ timeline, checks, ...(pw ? {} : { measuredText: timeline ? describeTimeline(timeline) : "" }), endedAt: Date.now() });
           const error = plan.measurements.map((m) => results[m.id]?.error).find(Boolean);
-          if (error || !timeline || !checks.length || checks.some((check) => check.pass == null)) {
+          if (error || (!timeline && relayM.signal_kind === "switching") || !checks.length || checks.some((check) => check.pass == null)) {
             throw new Error(error ?? "The bench did not complete the run with verified contact and usable evidence. Check the log.");
           }
           if (checks.every((check) => check.pass)) {
             patchIteration({ verdict: "pass" });
-            passed = timeline;
+            passed = timeline ?? ({} as Timeline);
             return;
           }
           patchIteration({ verdict: "fail" });
           if (opts.program) return;
           const timing = checks.find((check) => check.quantity === "toggle_interval");
-          const measured = timeline.toggle_interval_s;
+          const measured = timeline?.toggle_interval_s;
           // Repair only a measured cadence failure with valid voltage levels.
           const canRepair = timing?.pass === false && measured != null && measured > 0 && checks.filter((check) => check.quantity !== "toggle_interval" && check.quantity !== "duty_cycle").every((check) => check.pass);
           if (!canRepair || n >= max) {
@@ -299,7 +312,7 @@ export async function startLoop(opts: { demo?: boolean; resetDemo?: boolean; pro
       return;
     }
     if (!passed || stepStatus.includes("error")) throw new Error(results[relayM.id]?.error ?? "The bench could not complete the run. Check the log.");
-    S().set({ phase: "done", message: `${opts.program ? "Verified on the bench" : "Spec met"} · relay ${relay} ${pw ? "pattern matches the twin" : describeTimeline(passed)}` });
+    S().set({ phase: "done", message: `${opts.program ? "Verified on the bench" : "Spec met"} · relay ${relay} ${pw ? "pattern matches the twin" : (passed as Timeline).samples ? describeTimeline(passed) : "checks passed"}` });
   } catch (e) {
     if (cancelled) return;
     const message = e instanceof Error ? e.message : String(e);

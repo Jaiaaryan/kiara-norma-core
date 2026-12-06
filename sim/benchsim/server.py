@@ -509,7 +509,16 @@ def armoffset_set(req: OffsetReq):
     offs[req.arm] = [float(v) for v in req.offset_mm]
     save_offsets(sim.cfg, offs)
     sim.log("armcal", f"{req.arm} offset {offs[req.arm]} mm")
+    _twin_follow_offsets()
     return {"ok": True, "offsets": offs}
+
+
+def _twin_follow_offsets():
+    """The twin's arm bases include the offsets (pinpipe_bridge.twin_bases): rebuild so the mirror stays on the real tip."""
+    try:
+        sim.apply_arm_calibration()
+    except RuntimeError as e:
+        sim.log("warn", f"twin arms not updated to the new offset yet ({e}): restart the sim")
 
 
 class OffsetMoveReq(BaseModel):
@@ -552,6 +561,7 @@ async def armoffset_accept(req: OffsetMoveReq):
     res = await _offset_call(pin.cal_accept(req.arm, req.with_z))
     if res.get("ok"):
         sim.log("armcal", f"{req.arm} offset measured + saved: {res['offset_mm']} mm")
+        _twin_follow_offsets()
     return res
 
 

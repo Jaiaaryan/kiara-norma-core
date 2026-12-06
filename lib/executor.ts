@@ -20,6 +20,7 @@ import {
   type MeasurementResult,
   type Plan,
   type PlanAI,
+  type Pointing,
   type ProbePoint,
   type Report,
   type Step,
@@ -30,7 +31,7 @@ import {
 import { analyzeTimeline, describeTimeline, timelineSummary } from "./timeline";
 import { simGet, simPost, skill } from "./sim";
 import { useBench, useSettings, type LogLine, type PcbLocation, type StepStatus } from "./store";
-import type { DmmState, ScopeState, SimState } from "./types";
+import type { BoardPad, DmmState, ScopeState, SimState } from "./types";
 
 const log = (level: LogLine["level"], msg: string, img?: string) =>
   useBench.getState().addLog(level, msg, img);
@@ -178,6 +179,10 @@ async function locatePoint(p: ProbePoint) {
       }
       throw new Error(`pin pipeline: ${r.error ?? `not found (${r.label})`}`);
     }
+    if (known && Math.hypot(known.x_mm - r.x_mm, known.y_mm - r.y_mm) > 3) {
+      setTarget(p.id, known);
+      return log("warn", `${p.id} ${p.label}: pin vision (${r.x_mm}, ${r.y_mm}) is off the terminal → board model (${known.x_mm}, ${known.y_mm}) mm`);
+    }
     const confidence = r.confidence === "high" ? 0.9 : r.confidence === "medium" ? 0.7 : 0.4;
     setTarget(p.id, { x_mm: r.x_mm, y_mm: r.y_mm, kind: known?.kind ?? p.target_kind, confidence, source: "pin-pipeline", label: r.label, height_mm: height });
     return log("ok", `${p.id} ${p.label}: pin pipeline (${r.x_mm}, ${r.y_mm}) mm · ${r.confidence} · "${r.label}"`);
@@ -215,6 +220,12 @@ async function locatePoint(p: ProbePoint) {
       y = sn.y_mm;
     }
     const c = parallaxCorrect(x, y, KIND_HEIGHT_MM[kind], pcb.camera_pos_mm);
+    const known = oracleTarget(p);
+    if (known && Math.hypot(known.x_mm - c.x, known.y_mm - c.y) > 3) {
+      // vision picked another screw than the named terminal: the board model knows where that terminal is
+      setTarget(p.id, { ...known, source: "board-model", crops });
+      return log("warn", `${p.id} ${p.label}: vision (${c.x.toFixed(1)}, ${c.y.toFixed(1)}) is ${Math.hypot(known.x_mm - c.x, known.y_mm - c.y).toFixed(1)} mm off the terminal → board model (${known.x_mm}, ${known.y_mm}) mm`);
+    }
     const target = { x_mm: +c.x.toFixed(2), y_mm: +c.y.toFixed(2), kind, confidence: r2.confidence, source: "overview", label: r2.label_seen, crops };
     setTarget(p.id, target);
     log("ok", `${p.id} ${p.label} → (${target.x_mm}, ${target.y_mm}) mm [${kind}]`, c2.image);
@@ -900,7 +911,7 @@ interface QuickCheck {
   expectation: Expectation;
 }
 
-export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number; relay?: number; duty?: number; pattern?: boolean; groundPad?: string }; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
+export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number; relay?: number; duty?: number; pattern?: boolean; groundPad?: string }; given?: PlanAI | null; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
   const st = useBench.getState();
   if (st.planning || st.running || st.benchSwitching) return;
   demoMode = Boolean(opts.demo);
@@ -912,7 +923,10 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; v
     const prompt = fromSpec ? "" : st.prompt;
     let ai: PlanAI;
     let source: NonNullable<typeof st.planSource> = "ai";
-    if (opts.quick) {
+    if (opts.given) {
+      ai = opts.given; // Vibe: the coding agent wrote the robot test together with the program
+      log("ai", `Robot test written by the AI agent: ${ai.measurements.length} measurement(s), ${ai.pointings?.length ?? 0} pointing(s)`);
+    } else if (opts.quick) {
       ai = fallbackPlan("", { quick: opts.quick, visual: !groundTruth() });
       source = "quick";
     } else if (fromSpec && dut?.spec.checks.length) {
@@ -959,6 +973,7 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; v
             bench: benchCaps(),
           })
         ).plan;
+        ai = snapToPads(ai); // known board: tie each AI point to its terminal (vision is checked against it)
       } catch (e) {
         if (!(e instanceof AiOffline)) throw e;
         if (!isSim()) throw new Error("OPENAI_API_KEY missing - required in real mode");
@@ -1146,6 +1161,48 @@ function snapToPads(plan: PlanAI): PlanAI {
   return { ...plan, points };
 }
 
+/** How vision should find a board pad (also the label of AI-written points). */
+function padQuery(boardId: string, pad: BoardPad, ground: boolean): string {
+  const ordinal = Number(pad.id.split(".").at(-1));
+  const relayCom = /^RELAY(\d)_COM$/.exec(pad.net)?.[1];
+  if (boardId === "automation_hat" && relayCom)
+    return `Center screw (COM) of the terminal block for relay ${relayCom}. Read the RELAY ${relayCom} and COM markings. Target the center of the screw head.`;
+  if (boardId === "automation_hat" && ground)
+    return pad.ref === "T1"
+      ? `GND screw in the paired power GND terminals, ${ordinal === 10 ? "closer to" : "farther from"} the relay terminals. Target the screw head.`
+      : `GND screw next to the ${ordinal === 4 ? "digital output" : "digital input"} group. Target the screw head.`;
+  return `${pad.label} on ${pad.ref}`;
+}
+
+/** Robot test written by the Vibe coding agent (points by board pad id) -> executor plan. null if it is unusable. */
+export type VibeTest = {
+  points: { id: string; pad_id: string; is_ground: boolean }[];
+  measurements: Measurement[];
+  pointings: Pointing[];
+  notes: string[];
+};
+export function planFromVibe(test: VibeTest | null | undefined, summary: string): PlanAI | null {
+  const b = useBench.getState().scene?.board;
+  if (!test || !b) return null;
+  const points: ProbePoint[] = [];
+  for (const p of test.points) {
+    const pad = b.pads.find((x) => x.id === p.pad_id);
+    if (!pad) {
+      log("warn", `AI test: unknown terminal ${p.pad_id} (${p.id}) dropped`);
+      continue;
+    }
+    const ground = isGroundNet(pad.net);
+    points.push({ id: p.id, label: `${pad.label} (${pad.ref})`, target_query: `${padQuery(b.id, pad, ground)} [pad:${pad.id}]`, target_kind: padKind(pad.kind), is_ground: ground });
+  }
+  const ids = new Set(points.map((p) => p.id));
+  const measurements = test.measurements
+    .map((m) => ({ ...m, reference_points: m.reference_points.filter((r) => ids.has(r)) }))
+    .filter((m) => ids.has(m.signal_point) && m.reference_points.length);
+  const pointings = test.pointings.filter((x) => ids.has(x.point_id));
+  if (!measurements.length && !pointings.length) return null;
+  return { board_summary: `${b.name} · ${summary}`, assumptions: test.notes, points, measurements, pointings, safety_notes: [] };
+}
+
 // ------------------------------------------------------------------------------------------ offline plan
 export const isGroundNet = (n: string | null) => ["GND", "AGND", "DGND", "PGND", "0V", "VSS"].includes((n ?? "").toUpperCase()) || (n ?? "").toUpperCase().startsWith("GND");
 const RELAY_WORDS = ["one", "two", "three"];
@@ -1170,16 +1227,7 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
     const have = pointIds.get(pad.id);
     if (have) return have;
     const id = `${ground ? "g" : "s"}${points.filter((x) => x.is_ground === ground).length + 1}`;
-    const ordinal = Number(pad.id.split(".").at(-1));
-    let query = `${pad.label} on ${pad.ref}`;
-    const relayCom = /^RELAY(\d)_COM$/.exec(pad.net)?.[1];
-    if (b.id === "automation_hat" && relayCom) {
-      query = `Center screw (COM) of the terminal block for relay ${relayCom}. Read the RELAY ${relayCom} and COM markings. Target the center of the screw head.`;
-    } else if (b.id === "automation_hat" && ground) {
-      query = pad.ref === "T1"
-        ? `GND screw in the paired power GND terminals, ${ordinal === 10 ? "closer to" : "farther from"} the relay terminals. Target the screw head.`
-        : `GND screw next to the ${ordinal === 4 ? "digital output" : "digital input"} group. Target the screw head.`;
-    }
+    const query = padQuery(b.id, pad, ground);
     points.push({ id, label: `${pad.label} (${pad.ref})`, target_query: `${query} [pad:${pad.id}]`, target_kind: padKind(pad.kind), is_ground: ground });
     pointIds.set(pad.id, id);
     return id;

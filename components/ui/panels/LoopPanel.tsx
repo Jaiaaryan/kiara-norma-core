@@ -125,9 +125,23 @@ async function checkProgram(p: Generated): Promise<{ error: string } | { program
   const shortest = Math.min(...s.dwells.map(([, d]) => d));
   const slow = shortest < 0.4 ? ` Shortest on/off time is ${shortest} s: the meter may miss it.` : "";
   if (s.simple && s.toggle_interval_s) {
-    return { program: { ...p, interval: s.toggle_interval_s, duty: s.duty != null ? Math.round(s.duty * 100) : undefined, dwells: undefined, pattern: p.pattern || `toggles every ${s.toggle_interval_s} s` }, note: (note ?? "") + slow || null };
+    return { program: { ...p, cycle: s.dwells, interval: s.toggle_interval_s, duty: s.duty != null ? Math.round(s.duty * 100) : undefined, dwells: undefined, pattern: p.pattern || `toggles every ${s.toggle_interval_s} s` }, note: (note ?? "") + slow || null };
   }
-  return { program: { ...p, interval: null, dwells: s.dwells, pattern: p.pattern || `pattern, ${s.period_s} s cycle` }, note: (note ?? "") + slow || null };
+  return { program: { ...p, cycle: s.dwells, interval: null, dwells: s.dwells, pattern: p.pattern || `pattern, ${s.period_s} s cycle` }, note: (note ?? "") + slow || null };
+}
+
+/** What the coding agent needs to write the robot test: board, fixture wiring and every terminal by id. */
+function boardContext(): string {
+  const b = useBench.getState();
+  const board = b.scene?.board;
+  if (!board) return "";
+  const pads = board.pads.map((x) => `${x.id}: ${x.label} (net ${x.net}, ${x.kind}, at ${x.pos[0].toFixed(0)},${x.pos[1].toFixed(0)} mm)`).join("\n");
+  return [
+    `BOARD: ${board.name}. Bench mode: ${b.state?.mode ?? "sim"}.`,
+    b.dut?.doc ? `Board notes: ${b.dut.doc}` : "",
+    b.dut?.setup?.length ? `Fixture / operator setup: ${b.dut.setup.join("; ")}` : "",
+    `Board terminals (pad_id: label (net, kind, position)):\n${pads}`,
+  ].filter(Boolean).join("\n");
 }
 
 export function LoopPanel() {
@@ -152,12 +166,12 @@ export function LoopPanel() {
     setGenerationError(null);
     setCheckNote(null);
     try {
-      let g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim(), ...(feedback ? { feedback } : {}) });
+      let g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim(), board: boardContext(), ...(feedback ? { feedback } : {}) });
       let checked = await checkProgram(g);
       // the twin rejected the code: give the error back to the AI once, then the plain template if there is one
       for (let attempt = 0; "error" in checked && attempt < 2 && g.source === "ai"; attempt++) {
         const why: string = checked.error;
-        g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim(), feedback: `${feedback ? `${feedback}\n\n` : ""}Your previous program:\n${g.code}\nwas rejected by the checker: ${why}. Write it again so it passes.` });
+        g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim(), board: boardContext(), feedback: `${feedback ? `${feedback}\n\n` : ""}Your previous program:\n${g.code}\nwas rejected by the checker: ${why}. Write it again so it passes.` });
         checked = await checkProgram(g);
       }
       if ("error" in checked && g.fallback) checked = await checkProgram({ ...g, code: g.fallback, source: "template" });
@@ -262,6 +276,24 @@ export function LoopPanel() {
         <Section label="Generated program" right={<span className="text-grey text-[11px]">{draft.source === "ai" ? "AI" : "template"} · checked on the twin ✓</span>}>
           <Code code={draft.code} prev={null} />
           {checkNote && <p className="text-yellow text-[11px] mt-2 mb-0">{checkNote}</p>}
+          {draft.test && (draft.test.measurements.length > 0 || draft.test.pointings.length > 0) && (
+            <>
+              <div className="t-group mt-3 mb-1">Robot test · written by the AI agent</div>
+              <ol className="text-[11px] m-0 mb-2 pl-4 leading-[1.6]">
+                {draft.test.measurements.map((m) => {
+                  const pad = (id: string) => draft.test!.points.find((x) => x.id === id)?.pad_id ?? id;
+                  return (
+                    <li key={m.id}>
+                      {m.title}: red on {pad(m.signal_point)}, black on {m.reference_points.map(pad).join(" / ")} · {m.signal_kind}
+                      {m.expectations.length ? ` · ${m.expectations.map((e) => `${e.quantity.replaceAll("_", " ")} ${e.min ?? "…"}–${e.max ?? "…"} ${e.unit}`).join(", ")}` : ""}
+                    </li>
+                  );
+                })}
+                {draft.test.pointings.map((x) => <li key={x.id}>Point at {draft.test!.points.find((p) => p.id === x.point_id)?.pad_id ?? x.point_id} with the {x.probe} probe, {x.hold_s} s</li>)}
+              </ol>
+              {draft.test.notes.length > 0 && <p className="text-grey text-[11px] mt-0 mb-2">{draft.test.notes.join(" · ")}</p>}
+            </>
+          )}
           <div className="t-group mt-3 mb-1">Test procedure</div>
           <ol className="text-[11px] text-grey m-0 mb-3 pl-4 leading-[1.6]">
             <li>{mode === "sim" ? "Load the program into the twin" : dut?.sshConfigured ? "ssh to the Pi Zero, install the program, restart its service" : "Operator copies the program to the Pi"}</li>
