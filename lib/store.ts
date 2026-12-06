@@ -116,7 +116,7 @@ interface SettingsStore {
   useInstrumentApi: boolean;
   aiReadInSim: boolean;
   simGroundTruth: boolean; // sim only: plan from the netlist + exact pin positions (tests the robot part without vision)
-  realCameras: boolean; // real mode: use the top camera + AI vision (default off: plan + pins from the twin, no readings)
+  aiUltraFast: boolean; // OpenAI priority tier + reasoning effort capped at low (demo: no waiting)
   instrumentSetup: "auto" | "operator"; // auto: API/SCPI sets DMM + scope per measurement; operator: dialog asks a person
   set: (p: Partial<Omit<SettingsStore, "set" | "setCamera">>) => void;
   setCamera: (role: CameraRole, p: Partial<CameraSetting>) => void;
@@ -137,7 +137,7 @@ export const useSettings = create<SettingsStore>()(
       aiReadInSim: true,
       instrumentSetup: "auto",
       simGroundTruth: false,
-      realCameras: false,
+      aiUltraFast: false,
       set: (p) => set(p),
       setCamera: (role, p) => set((s) => ({ cameras: { ...s.cameras, [role]: { ...s.cameras[role], ...p } } })),
     }),

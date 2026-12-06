@@ -9,6 +9,7 @@ import { useBench, useSettings } from "@/lib/store";
 import type { CameraRole } from "@/lib/types";
 import { BenchPage } from "../BenchPage";
 import { Btn, Group, Row, Section, Segmented } from "../kit";
+import { ArmOffsets } from "./ArmOffsets";
 import { ArmTeach, RealRobot, TopCamUrl } from "./RobotSetup";
 
 const ROLE_INFO: Record<CameraRole, string> = {
@@ -212,15 +213,15 @@ function AiCfg() {
         </>
       )}
       <label className="flex items-center gap-2 mt-2">
+        <input type="checkbox" className="check" checked={s.aiUltraFast} onChange={(e) => s.set({ aiUltraFast: e.target.checked })} />{" "}
+        <span className={s.aiUltraFast ? "text-yellow" : ""}>ultra fast mode</span> (OpenAI priority tier, low reasoning effort, costs more)
+      </label>
+      <label className="flex items-center gap-2 mt-1">
         <input type="checkbox" className="check" checked={s.aiReadInSim} onChange={(e) => s.set({ aiReadInSim: e.target.checked })} /> read rendered displays with AI vision in sim
       </label>
       <label className="flex items-center gap-2 mt-1">
         <input type="checkbox" className="check" checked={s.simGroundTruth} onChange={(e) => s.set({ simGroundTruth: e.target.checked })} /> sim: plan + pin positions from ground truth (test the robot
         without vision)
-      </label>
-      <label className="flex items-center gap-2 mt-1">
-        <input type="checkbox" className="check" checked={s.realCameras} onChange={(e) => s.set({ realCameras: e.target.checked })} /> real: use the top camera + AI vision (off: plan
-        and pin positions from the twin, no cameras, no meter readings)
       </label>
     </Section>
   );
@@ -397,6 +398,7 @@ const SECTIONS = [
   ["display", "Display", Display],
   ["robot", "Real robot", RealRobot],
   ["armteach", "Arm position", ArmTeach],
+  ["armoffset", "Arm offsets", ArmOffsets],
   ["holder", "Probe holder", ProbeHolder],
   ["hardware", "Robot hardware", Hardware],
 ] as const;

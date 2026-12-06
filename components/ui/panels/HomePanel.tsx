@@ -3,6 +3,7 @@
 // edit -> run -> report.
 import { useLoop } from "@/lib/loop";
 import { useRef, useState } from "react";
+import { ActionPlan, planTodos } from "../ActionPlan";
 import { SKILL_TEXT, editPlan, generatePlan, isGroundNet, makeReport, runPlan, stopRun } from "@/lib/executor";
 import type { LintNote } from "@/lib/lint";
 import { expectedInterval, type Expectation, type Measurement } from "@/lib/plan";
@@ -388,6 +389,28 @@ function PromptTest({ busy }: { busy: boolean }) {
   );
 }
 
+/** Compact todo list of the current plan: what the robot will do, ticked off while it runs. */
+function QuickPlanCard() {
+  const plan = useBench((s) => s.planSource === "verification" ? null : s.plan);
+  const planning = useBench((s) => s.planning);
+  const status = useBench((s) => s.stepStatus);
+  const running = useBench((s) => s.running);
+  const report = useBench((s) => s.report);
+  if (planning || !plan) {
+    return <ActionPlan items={[{ label: "Plan the test", detail: "AI picks the points", status: "running" }]} note="Planning…" noteTone="live" />;
+  }
+  const items = planTodos(plan, status);
+  const failed = items.some((t) => t.status === "error");
+  const finished = !running && items.length > 1 && items.every((t) => t.status === "done");
+  return (
+    <ActionPlan
+      items={items}
+      note={running ? "Running…" : failed ? "A step failed. See the log." : finished ? (report ? report.headline : "Done") : "Ready. Run the plan to start."}
+      noteTone={running ? "live" : failed ? "error" : finished ? "ok" : undefined}
+    />
+  );
+}
+
 export function HomePanel() {
   const prompt = useBench((s) => s.prompt);
   const plan = useBench((s) => s.planSource === "verification" ? null : s.plan);
@@ -415,6 +438,7 @@ export function HomePanel() {
       </Title>
 
       <PromptTest busy={busy} />
+      {(planning || plan) && <QuickPlanCard />}
       {estop && <p className="text-yellow text-[11px]">Release the E-stop to run a test.</p>}
       {testRunning && !loopRunning && <Btn variant="danger" className="mb-4" onClick={stopRun}>Stop test</Btn>}
       <div className="text-[10px] text-grey mb-4">

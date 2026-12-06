@@ -4,6 +4,7 @@ import { useFrame, useLoader } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+import { STEPS, usePresentation } from "@/lib/presentation";
 import { poses } from "@/lib/sim";
 import { useBench } from "@/lib/store";
 import { mjQuat, smoothStl, Y_TO_Z } from "@/lib/three-utils";
@@ -125,6 +126,8 @@ function GhostMesh({ g, raw }: { g: GeomMeta; raw?: THREE.BufferGeometry }) {
 
 export function RobotGhosts({ scene }: { scene: SceneMeta }) {
   const ghost = useBench((s) => s.state?.ghost);
+  // presentation board montage: plain arms only, no end-of-motion shadow
+  const montage = usePresentation((s) => s.active && Boolean(STEPS[s.step]?.showcase));
   const geoms = useMemo(() => scene.geoms.filter((g) => g.role === "robot" || g.role === "tool"), [scene]);
   const urls = useMemo(() => [...new Set(geoms.filter((g) => g.mesh_url).map((g) => g.mesh_url!))], [geoms]);
   const stls = useLoader(STLLoader, urls);
@@ -137,7 +140,7 @@ export function RobotGhosts({ scene }: { scene: SceneMeta }) {
       o.raycast = () => {};
     }),
   );
-  if (!ghost) return null;
+  if (!ghost || montage) return null;
   return (
     <group ref={ref}>
       {Object.entries(ghost).flatMap(([arm, gh]) =>

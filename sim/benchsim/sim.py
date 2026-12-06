@@ -215,7 +215,7 @@ class Simulator:
             return True
 
     def place_board(self, cx_mm: float, cy_mm: float) -> bool:
-        """Manual Alt+click: put the board centre at (cx, cy) in the fixture frame, keeping its yaw (sim only)."""
+        """Alt+click push / pull: put the board centre at (cx, cy) in the fixture frame, keeping its yaw (sim only)."""
         with self.lock:
             if self.mode != "sim":
                 raise RuntimeError("Moving the board is only available in simulation")
@@ -634,7 +634,7 @@ class Simulator:
             mask = np.isin(g[:, 0], ag) | np.isin(g[:, 1], ag)
             for i in np.where(mask)[0]:
                 g1, g2 = int(g[i, 0]), int(g[i, 1])
-                if g1 in tips or g2 in tips or dist[i] > -0.0005:
+                if g1 in tips or g2 in tips or dist[i] > -0.0005 or g1 in self.cable_set or g2 in self.cable_set:
                     continue
                 out.append({"arm": a, "a": m.geom(g1).name, "b": m.geom(g2).name, "depth": float(-dist[i])})
         return out[:8]

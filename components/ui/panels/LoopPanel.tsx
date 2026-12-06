@@ -4,9 +4,9 @@
 import { useMemo, useState } from "react";
 import { aiPost } from "@/lib/executor";
 import { simPost } from "@/lib/sim";
-import { LOOP_PHASES, loopBlocker, resetLoop, startLoop, stopLoop, useLoop, type LoopIteration, type LoopPhase, type PiProgram } from "@/lib/loop";
-import { usePresentation } from "@/lib/presentation";
+import { loopBlocker, resetLoop, startLoop, stopLoop, useLoop, type LoopIteration, type PiProgram } from "@/lib/loop";
 import { useBench, useSettings } from "@/lib/store";
+import { ActionPlan, loopTodos } from "../ActionPlan";
 import { Btn, Chip, Section, Status, Title } from "../kit";
 import { LogView } from "../LogView";
 import { TimelineChart } from "../TimelineChart";
@@ -44,49 +44,6 @@ function Code({ code, prev }: { code: string; prev: string | null }) {
           <span>{l.text || " "}</span>
         </div>
       ))}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------------------------------------ stepper
-const ORDER: LoopPhase[] = LOOP_PHASES.map((p) => p.id);
-
-function Stepper() {
-  const phase = useLoop((s) => s.phase);
-  const iterations = useLoop((s) => s.iterations);
-  const max = useLoop((s) => s.maxIterations);
-  const vibe = useLoop((s) => s.workflow === "vibe");
-  const phases = LOOP_PHASES.filter((step) => step.id !== (vibe ? "fix" : "code"));
-  const cur = ORDER.indexOf(phase);
-  const it = iterations[iterations.length - 1];
-  const finished = phase === "done" || phase === "failed";
-  return (
-    <div>
-      <div className="grid gap-1 grid-cols-6">
-        {phases.map((p, i) => {
-          const on = p.id === phase;
-          // "fix" only lights up after a failed judge; before that it is the dimmed way back to deploy
-          const done = p.id === "code" ? vibe : phase === "done" ? p.id !== "fix" || iterations.length > 1 : cur >= 0 && ORDER.indexOf(p.id) < cur;
-          const cls = on ? "on" : done ? "done" : cur < 0 && !finished ? "off" : "";
-          return (
-            <div key={p.id} className={`loop-step ${cls}`} title={p.hint}>
-              <div className="uppercase tracking-[0.04em] text-[10px] truncate">{p.label}</div>
-            </div>
-          );
-        })}
-      </div>
-      {/* the way back: fix feeds deploy again */}
-      {!vibe && <div className="relative h-[20px] mx-[8%]" aria-hidden>
-        <div className="absolute inset-x-0 top-0 h-[10px]" style={{ borderLeft: "1px dashed var(--line-dash)", borderRight: "1px dashed var(--line-dash)", borderBottom: "1px dashed var(--line-dash)" }} />
-        <span className="absolute left-[-4px] top-[-6px] text-[9px] text-yellow">▲</span>
-        <span className="absolute left-1/2 -translate-x-1/2 top-[3px] px-2 text-[9px] uppercase tracking-[0.08em] text-grey whitespace-nowrap" style={{ background: "#171717" }}>
-          ↺ repeat until the spec is met
-        </span>
-      </div>}
-      <div className="flex justify-between text-[10px] text-grey mt-2">
-        {!vibe && <span>{it ? `Iteration ${it.n} of max ${max}` : `Up to ${max} iterations`}</span>}
-        <span>{LOOP_PHASES.find((p) => p.id === phase)?.hint ?? (phase === "done" ? "spec met" : phase === "failed" ? "gave up" : phase === "stopped" ? "stopped" : "ready")}</span>
-      </div>
     </div>
   );
 }
@@ -150,18 +107,27 @@ function Iteration({ it, live }: { it: LoopIteration; live: boolean }) {
 
 const EXAMPLE = "Toggle relay 1 every 1 second.";
 const WORDS = ["one", "two", "three"];
-type Generated = PiProgram & { fallback: string; source: "ai" | "template" };
-type Analysis = { relay: Record<string, { toggle_interval_s?: number; static?: boolean; changes?: number }> };
+type Generated = PiProgram & { fallback: string | null; source: "ai" | "template" };
+type ChannelSummary = { toggle_interval_s?: number; static?: boolean; changes?: number; simple?: boolean; duty?: number; dwells?: [boolean, number][]; period_s?: number };
+type Analysis = { relay: Record<string, ChannelSummary> };
 
-/** Vibe skill "check_program": the twin's interpreter must accept the code and see the requested relay toggling at the
- *  requested interval (and the other relays idle). Returns the reason it does not, or null. */
-async function checkProgram(p: PiProgram): Promise<string | null> {
+/** Vibe skill "check_program": run the code in the twin's interpreter and take the expected behaviour of the probed relay
+ *  from it (regular toggle -> interval + duty, anything else -> the on/off pattern of one cycle). Error text or the program. */
+async function checkProgram(p: Generated): Promise<{ error: string } | { program: Generated; note: string | null }> {
   const r = await simPost<{ ok: boolean; error: string | null; analysis: Analysis | null }>("/api/dut/check", { code: p.code });
-  if (!r.ok || !r.analysis) return r.error ?? "rejected by the twin interpreter";
-  const ti = r.analysis.relay[WORDS[p.relay - 1]]?.toggle_interval_s;
-  if (ti == null || Math.abs(ti - p.interval) > 0.02 * p.interval) return `relay ${p.relay} does not toggle every ${p.interval} s in the twin (${ti ?? "static"})`;
-  const other = WORDS.find((w, i) => i !== p.relay - 1 && (r.analysis!.relay[w]?.changes ?? 0) > 1);
-  return other ? `the program also switches relay ${WORDS.indexOf(other) + 1}` : null;
+  if (!r.ok || !r.analysis) return { error: r.error ?? "rejected by the twin interpreter" };
+  const s = r.analysis.relay[WORDS[p.relay - 1]];
+  if (!s?.dwells?.length) {
+    return { error: s?.changes ? `relay ${p.relay} switches ${s.changes}× but does not repeat: the program has to loop forever so the bench can catch it` : `relay ${p.relay} never switches in the twin` };
+  }
+  const others = WORDS.filter((w, i) => i !== p.relay - 1 && (r.analysis!.relay[w]?.changes ?? 0) > 1).map((w) => WORDS.indexOf(w) + 1);
+  const note = others.length ? `Relay ${others.join(", ")} also switch; the bench probes relay ${p.relay}.` : null;
+  const shortest = Math.min(...s.dwells.map(([, d]) => d));
+  const slow = shortest < 0.4 ? ` Shortest on/off time is ${shortest} s: the meter may miss it.` : "";
+  if (s.simple && s.toggle_interval_s) {
+    return { program: { ...p, interval: s.toggle_interval_s, duty: s.duty != null ? Math.round(s.duty * 100) : undefined, dwells: undefined, pattern: p.pattern || `toggles every ${s.toggle_interval_s} s` }, note: (note ?? "") + slow || null };
+  }
+  return { program: { ...p, interval: null, dwells: s.dwells, pattern: p.pattern || `pattern, ${s.period_s} s cycle` }, note: (note ?? "") + slow || null };
 }
 
 export function LoopPanel() {
@@ -172,34 +138,33 @@ export function LoopPanel() {
   const ai = useBench((s) => s.aiConfigured);
   const mode = useBench((s) => s.state?.mode ?? "sim");
   const boardId = useBench((s) => s.scene?.board.id);
-  const rigReady = usePresentation((s) => s.rigReady);
   const [request, setRequest] = useState(EXAMPLE);
   const [draft, setDraft] = useState<Generated | null>(null);
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [fast, setFast] = useState(true);
-  const banner = loop.phase === "done" ? "text-green" : loop.phase === "failed" ? "text-red" : "text-yellow";
+  const [again, setAgain] = useState("");
 
-  async function generate(): Promise<Generated | null> {
+  async function generate(feedback?: string): Promise<Generated | null> {
     setGenerating(true);
     setDraft(null);
     setGenerationError(null);
     setCheckNote(null);
     try {
-      const g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim() });
-      const problem = await checkProgram(g);
-      if (problem && g.source === "ai") {
-        // the model's code is not acceptable: fall back to the plain template for the same relay + interval
-        const fixed = { ...g, code: g.fallback, source: "template" as const };
-        const again = await checkProgram(fixed);
-        if (again) throw new Error(again);
-        setCheckNote(`Generated code rejected (${problem}); using the template.`);
-        setDraft(fixed);
-        return fixed;
-      } else if (problem) throw new Error(problem);
-      setDraft(g);
-      return g;
+      let g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim(), ...(feedback ? { feedback } : {}) });
+      let checked = await checkProgram(g);
+      // the twin rejected the code: give the error back to the AI once, then the plain template if there is one
+      for (let attempt = 0; "error" in checked && attempt < 2 && g.source === "ai"; attempt++) {
+        const why: string = checked.error;
+        g = await aiPost<Generated>("/api/ai/pi-program", { prompt: request.trim(), feedback: `${feedback ? `${feedback}\n\n` : ""}Your previous program:\n${g.code}\nwas rejected by the checker: ${why}. Write it again so it passes.` });
+        checked = await checkProgram(g);
+      }
+      if ("error" in checked && g.fallback) checked = await checkProgram({ ...g, code: g.fallback, source: "template" });
+      if ("error" in checked) throw new Error(checked.error);
+      setCheckNote([checked.program.explanation, checked.note].filter(Boolean).join(" ") || null);
+      setDraft(checked.program);
+      return checked.program;
     } catch (error) {
       setGenerationError(error instanceof Error ? error.message : String(error));
       return null;
@@ -208,13 +173,36 @@ export function LoopPanel() {
     }
   }
 
+  /** Follow-up after a failed run: the AI gets everything (request, code, failure, measurements, log, terminals) plus the
+   *  user's new instruction and returns new code + test changes; then the whole run starts again. */
+  async function followUp() {
+    const it = loop.iterations.at(-1);
+    const b = useBench.getState();
+    const pads = (b.scene?.board.pads ?? []).filter((x) => /GND|RELAY/.test(x.net)).map((x) => `${x.id}: ${x.label} (${x.net})`).join("; ");
+    const feedback = [
+      `FOLLOW-UP. The user's new instruction: ${again.trim() || "fix it so the test passes"}`,
+      `Previous test: relay ${draft?.relay ?? "?"}, ${draft?.pattern ?? ""}${draft?.groundPad ? `, black probe on ${draft.groundPad}` : ""}. Mode: ${mode}.`,
+      `It failed at phase "${loop.failedAt ?? loop.phase}": ${loop.error || loop.message}`,
+      it ? `Expected: ${it.expectedText}. Measured: ${it.measuredText || "–"}. Checks: ${it.checks.map((c) => `${c.label} = ${c.measured ?? "–"} ${c.unit} (expected ${c.expected}) ${c.pass == null ? "not judged" : c.pass ? "pass" : "FAIL"}`).join("; ") || "–"}` : "",
+      `Bench log (latest last):\n${b.log.slice(-30).map((l) => `${l.level}: ${l.msg}`).join("\n")}`,
+      `Board terminals (id: label (net)): ${pads}`,
+      `Program that ran:\n${it?.code ?? draft?.code ?? ""}`,
+    ].filter(Boolean).join("\n\n");
+    const g = await generate(feedback);
+    if (!g) return;
+    setAgain("");
+    const why = loopBlocker();
+    if (why) return setGenerationError(why);
+    await startLoop({ program: g, demo: mode === "sim" });
+  }
+
   /** One click: write the program, check it on the twin, deploy it, probe, record and verify. */
   async function go() {
     const g = await generate();
     if (!g) return;
     const why = loopBlocker();
     if (why) return setGenerationError(why);
-    await startLoop({ program: { code: g.code, interval: g.interval, relay: g.relay }, demo: mode === "sim" });
+    await startLoop({ program: g, demo: mode === "sim" });
   }
 
   return (
@@ -242,7 +230,7 @@ export function LoopPanel() {
             }
           }}
         />
-        <p className="text-grey text-[11px] mt-2 mb-3">Automation HAT · Relay 1–3 · 0.75–3 s between transitions</p>
+        <p className="text-grey text-[11px] mt-2 mb-3">Automation HAT · any relay program (blink, timing, morse, patterns) · the bench checks the probed relay against the twin</p>
         <div className="flex gap-2">
           <Btn variant="cta" arrow disabled={generating || loop.running || !request.trim()} onClick={() => void go()}>
             {generating ? "Writing the program…" : loop.running ? "Running…" : "Run"}
@@ -252,6 +240,24 @@ export function LoopPanel() {
         {generationError && <p role="alert" className="text-red text-[11px] mb-0">{generationError}</p>}
       </Section>
 
+      {(generating || draft || generationError || loop.running || loop.phase !== "idle") && (
+        <ActionPlan
+          title={loop.workflow === "repair" && loop.phase !== "idle" && !draft && !generating ? "Action plan · relay repair" : "Action plan"}
+          items={loopTodos({
+            vibe: loop.workflow === "vibe" || loop.phase === "idle" || generating,
+            writing: generating,
+            written: Boolean(draft) || (loop.workflow === "vibe" && loop.phase !== "idle"),
+            writeError: Boolean(generationError) && !draft && !loop.running,
+            phase: generating ? "idle" : loop.phase,
+            failedAt: loop.failedAt,
+            fixed: loop.iterations.length > 1,
+            target: mode === "sim" ? "twin" : "Pi",
+          })}
+          note={generating ? "AI is writing the program…" : generationError && !loop.running && loop.phase === "idle" ? generationError : loop.error || loop.message || (draft ? "Program ready. Run it to test on the bench." : undefined)}
+          noteTone={loop.phase === "done" ? "ok" : loop.phase === "failed" || (generationError && loop.phase === "idle") ? "error" : loop.running || generating ? "live" : undefined}
+        />
+      )}
+
       {draft && (
         <Section label="Generated program" right={<span className="text-grey text-[11px]">{draft.source === "ai" ? "AI" : "template"} · checked on the twin ✓</span>}>
           <Code code={draft.code} prev={null} />
@@ -260,11 +266,15 @@ export function LoopPanel() {
           <ol className="text-[11px] text-grey m-0 mb-3 pl-4 leading-[1.6]">
             <li>{mode === "sim" ? "Load the program into the twin" : dut?.sshConfigured ? "ssh to the Pi Zero, install the program, restart its service" : "Operator copies the program to the Pi"}</li>
             {mode === "real" && draft.relay !== 1 && <li>Operator moves the jumpers to relay {draft.relay} (5V → NO, GND → NC)</li>}
-            <li>Black probe on GND, red probe on RELAY {draft.relay} COM, contact verified</li>
+            <li>Black probe on {draft.groundPad ? `GND ${draft.groundPad}` : "GND"}, red probe on RELAY {draft.relay} COM, contact verified</li>
             <li>Record the multimeter over time</li>
-            <li>Verify: {draft.interval} s between transitions (±15%), 4.5–5.5 V on, ±0.3 V off, 40–60 % duty</li>
+            {draft.dwells ? (
+              <li>Verify: {draft.pattern} · each on/off time as in the twin (±25 %), 4.5–5.5 V on, ±0.3 V off</li>
+            ) : (
+              <li>Verify: {draft.interval} s between transitions (±15%), 4.5–5.5 V on, ±0.3 V off, {draft.duty ?? 50} ±10 % on-time</li>
+            )}
           </ol>
-          <Btn variant="cta" arrow disabled={loop.running || Boolean(blocker) || !dut} onClick={() => startLoop({ program: { code: draft.code, interval: draft.interval, relay: draft.relay }, demo: mode === "sim" })}>
+          <Btn variant="cta" arrow disabled={loop.running || Boolean(blocker) || !dut} onClick={() => startLoop({ program: draft, demo: mode === "sim" })}>
             {mode === "sim" ? "Run & test in twin" : dut?.sshConfigured ? "Upload to Pi, run & test" : "Deploy to Pi & test"}
           </Btn>
           {mode === "real" && !dut?.sshConfigured && <p className="text-grey text-[11px] mt-2 mb-0">Follow the operator prompt to copy and run the program on the Pi.</p>}
@@ -273,18 +283,35 @@ export function LoopPanel() {
 
       {loop.running && <Btn variant="danger" className="mb-4" onClick={stopLoop}>Stop test</Btn>}
       {!loop.running && blocker && <p className="text-yellow text-[11px] mb-4">{blocker}</p>}
-      {(loop.running || loop.phase !== "idle") && (
-        <Section label="Run progress">
-          <div className={`text-[12px] mb-2 ${banner}`} role="status">{loop.error || loop.message}</div>
-          <Stepper />
-        </Section>
-      )}
 
       {!loop.running && loop.workflow === "vibe" && (loop.phase === "done" || loop.phase === "failed") && (
         <div className="p-3 mb-4" style={{ border: `1px solid ${loop.phase === "done" ? "#8dff8a99" : "#ff5a4e99"}`, background: "#0e0e0e99" }} role="status">
           <div className={`t-title text-[20px] ${loop.phase === "done" ? "text-green" : "text-red"}`}>{loop.phase === "done" ? "PASS" : "FAIL"}</div>
           <div className="text-[12px] mt-1">{loop.error || loop.message}</div>
           {loop.iterations.at(-1)?.expectedText && <div className="text-[11px] text-grey mt-1">Spec: {loop.iterations.at(-1)!.expectedText}</div>}
+          {loop.phase === "failed" && (
+            <div className="mt-3">
+              <label htmlFor="vibe-again" className="t-group block mb-1">Prompt again</label>
+              <textarea
+                id="vibe-again"
+                className="field"
+                rows={2}
+                maxLength={2000}
+                placeholder="What should change? (empty = let the AI fix it from the failure)"
+                value={again}
+                disabled={generating}
+                onChange={(e) => setAgain(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    if (!generating) void followUp();
+                  }
+                }}
+              />
+              <p className="text-grey text-[11px] mt-1 mb-2">The AI gets the code, the failure, the measurements and the log, then updates the program and the test (relay, GND terminal, recording) and runs everything again.</p>
+              <Btn variant="cta" arrow disabled={generating} onClick={() => void followUp()}>{generating ? "AI is updating…" : "Fix & run again"}</Btn>
+            </div>
+          )}
         </div>
       )}
 
@@ -306,11 +333,10 @@ export function LoopPanel() {
       </Section>
 
       {boardId === "automation_hat" && (
-        <details className="wiki-topic mb-5" open={rigReady || undefined}>
+        <details className="wiki-topic mb-5">
           <summary>Relay repair demo</summary>
           <div>
             <p className="text-grey text-[11px]">Test the running program and repair a verified timing fault against the board specification.</p>
-            {rigReady && mode === "sim" && <p className="text-yellow text-[11px]">The demo rig is ready. Select Real robot in the bottom bar to connect.</p>}
             {mode === "sim" && (
               <label className="flex items-center gap-2 mb-3 text-[11px] text-grey">
                 <input type="checkbox" className="check" checked={fast || ai !== true} disabled={loop.running || ai !== true} onChange={(e) => setFast(e.target.checked)} />

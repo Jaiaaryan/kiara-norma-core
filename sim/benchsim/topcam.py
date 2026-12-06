@@ -205,6 +205,46 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
     distortion that the central checkerboard alone cannot. fixture: configured fixture meta (approximate layout).
     height_mm: measured camera height above the marker plane. Looking straight down, focal length and height trade
     off, so a tape-measured height pins f (k1, k2 and the pose are still fitted)."""
+    try:
+        return _calibrate_checker(img, fixture, square_mm, prev, keep_lens, height_mm)
+    except ValueError as e:
+        # checkerboard covered (a board or the meter on it): camera pose from the markers alone, lens + marker layout
+        # from the previous calibration (fine after the camera was nudged, as long as the sheets stayed put)
+        if prev is None or prev.get("image_size") != [img.shape[1], img.shape[0]]:
+            raise
+        return calibrate_markers(img, prev, str(e))
+
+
+def calibrate_markers(img: np.ndarray, prev: dict, why: str = "") -> dict:
+    """Camera pose only, from the visible ArUco markers (fixture layout + lens of the previous calibration)."""
+    h, w = img.shape[:2]
+    K, dist = np.array(prev["K"]), np.array(prev["dist"], float)
+    layout = {m["id"]: m for m in prev["markers"] if not m.get("inferred")}
+    found = vision.detect_markers(img)
+    ids = sorted(i for i in found if i in layout)
+    if len(ids) < 3:
+        raise ValueError(f"{why}; markers only: need >= 3 known markers, saw {sorted(found)}")
+    obj = np.ascontiguousarray(np.vstack([np.asarray(vision.marker_corners_mm(layout[i]), float).reshape(4, 3) for i in ids]))
+    px = np.ascontiguousarray(np.vstack([found[i] for i in ids]).astype(np.float64).reshape(-1, 2))
+    ok, rv, tv = cv2.solvePnP(obj, px, K, dist, flags=cv2.SOLVEPNP_IPPE)
+    rv, tv = cv2.solvePnPRefineLM(obj, px, K, dist, rv, tv)
+    res = np.linalg.norm(cv2.projectPoints(obj, rv, tv, K, dist)[0].reshape(-1, 2) - px, axis=1)
+    rms = float(np.sqrt(np.mean(res ** 2)))
+    if rms > 3.0:
+        raise ValueError(f"{why}; markers only: rms {rms:.1f}px - did the sheets move?")
+    R, _ = cv2.Rodrigues(rv)
+    cam_pos = -R.T @ tv.ravel()
+    f = K[0, 0]
+    return {**{k: prev[k] for k in ("image_size", "K", "dist", "checker_square_mm")},
+            "time": time.time(), "rms_checker_px": None, "rms_markers_px": round(rms, 3), "checker_corners": 0,
+            "lens": "kept from previous calibration (markers only: checkerboard covered)", "layout_shift_mm": 0.0,
+            "R": R.tolist(), "t": tv.ravel().tolist(), "cam_pos_mm": cam_pos.round(2).tolist(),
+            "fovy_deg": round(math.degrees(2 * math.atan(h / 2 / f)), 3), "px_per_mm_desk": round(float(f / cam_pos[2]), 3),
+            "markers": prev["markers"]}
+
+
+def _calibrate_checker(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dict | None = None,
+                       keep_lens: bool = False, height_mm: float | None = None) -> dict:
     h, w = img.shape[:2]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     ch = find_checker(gray, square_mm)
@@ -269,7 +309,7 @@ def calibrate(img: np.ndarray, fixture: dict, square_mm: float = 25.0, prev: dic
     if not (0.3 * w < x[0] < 3 * w) or float(np.sqrt(np.mean(res ** 2))) > 0.8:   # e.g. the board lies on the checker
         # a camera looking straight down can't tell focal length from height (f runs off to 0): keep the old lens
         if not fix_lens and prev is not None and prev.get("image_size") == [w, h]:
-            return calibrate(img, fixture, square_mm, prev, keep_lens=True)
+            return _calibrate_checker(img, fixture, square_mm, prev, keep_lens=True)
         raise ValueError(f"calibration rejected - clear the checkerboard (f={x[0]:.0f}px, rms={np.sqrt(np.mean(res ** 2)):.1f}px)")
     nc = len(obj_c)
     f, k1, k2, sc = x[0], x[1], x[2], x[9]

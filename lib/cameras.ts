@@ -75,11 +75,8 @@ function grabVideo(video: HTMLVideoElement): string {
 // ------------------------------------------------------------------------------------------ IP camera
 /** Roles backed by a network camera that the sim server grabs (cameras.<role>.real.url, today: the top cam). */
 export const ipCam = (role: CameraRole) => !!useBench.getState().scene?.cameras[role]?.real?.url;
-/** Real frames for this role right now: real robot mode, or the twin switched to the real top camera. */
-export const usesIpCam = (role: CameraRole) => {
-  const st = useBench.getState().state;
-  return ipCam(role) && (st?.mode === "real" || st?.camera_source === "real");
-};
+/** Real frames for this role right now: real mode only (sim mode = the twin's rendered cameras). */
+export const usesIpCam = (role: CameraRole) => ipCam(role) && useBench.getState().state?.mode === "real";
 export const ipCamFrameUrl = () => `${SIM_URL}/api/topcam/frame.jpg?t=${Date.now()}`;
 
 async function grabIpCam(url = ipCamFrameUrl()): Promise<string> {

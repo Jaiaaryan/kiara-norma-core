@@ -5,7 +5,7 @@ import { simGet, simPost } from "./sim";
 import { useBench } from "./store";
 import type { BenchInfo } from "./types";
 
-export const DEFAULT_BENCH = "lab";
+export const DEFAULT_BENCH = "hackathon"; // the main page always starts here; "lab" only in /present
 
 export function currentBench(): string {
   return useBench.getState().scene?.bench?.id ?? DEFAULT_BENCH;
@@ -14,7 +14,6 @@ export function currentBench(): string {
 export async function setBenchMode(mode: "sim" | "real") {
   const bench = useBench.getState();
   if (mode === bench.state?.mode || bench.running || bench.planning || bench.benchSwitching) return;
-  if (mode === "real" && !window.confirm("Switch to REAL robot?\nThe physical arms will follow every command. Keep a hand on the E-stop.")) return;
   useBench.setState({ benchSwitching: true });
   try {
     const result = await simPost<{ hardware?: { error?: string | null } }>("/api/mode", { mode });

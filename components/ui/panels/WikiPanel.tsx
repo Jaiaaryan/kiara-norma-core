@@ -61,8 +61,9 @@ export function WikiPanel() {
 
       <section id="presentation" className="bench-page-section">
         <h2>Present and run the demo</h2>
-        <p>From the simulator, select <strong>Present</strong> and use ← and → to move between slides. The last slide runs a relay test and timing repair in the lab twin using the simulated meter.</p>
-        <p>After the simulation passes, the presentation opens Vibe at the first-floor hackathon rig. Select <strong>Real robot</strong> and confirm, then expand <strong>Relay repair demo</strong> to test and repair the physical bench program.</p>
+        <p>Select <strong>Present</strong> in the simulator: the pitch opens in a new tab (<code>/present</code>). → or Space goes to the next slide, ← back. It only watches the twin (no bench switch, no arm moves), so the live twin keeps running in the first tab.</p>
+        <p>Drag, scroll or right-drag to look around at any time; the slides wait. Press <strong>R</strong> (or Resume) and the camera flies back to the current shot.</p>
+        <p>Slides: title, situation, problem, solution, a quick montage of five boards with one test each (it advances by itself, → skips ahead), then “Now: the digital twin”. → on that slide turns the tab into the live twin.</p>
       </section>
     </BenchPage>
   );

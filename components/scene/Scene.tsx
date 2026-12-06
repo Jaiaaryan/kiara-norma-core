@@ -1,6 +1,6 @@
 "use client";
 import { Environment, OrbitControls } from "@react-three/drei";
-import { Canvas, useThree } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, N8AO, SMAA, ToneMapping } from "@react-three/postprocessing";
 import { ToneMappingMode } from "postprocessing";
 import { Suspense, useEffect, useRef } from "react";
@@ -12,7 +12,7 @@ import { useBench, useSettings } from "@/lib/store";
 import { attachCursor, setGestureCursor } from "@/lib/cursor";
 import { registerControls, VIEW_PRESETS } from "@/lib/view";
 import { Bench } from "./Bench";
-import { BoardOnFixture } from "./Board";
+import { boardTexture, BoardOnFixture } from "./Board";
 import { Cables } from "./Cables";
 import { CameraRigs } from "./CameraRigs";
 import { Instruments } from "./Instruments";
@@ -28,7 +28,6 @@ function MujocoRoot({ children }: { children: React.ReactNode }) {
 
 function Controls() {
   const ref = useRef<OrbitControlsImpl>(null);
-  const presenting = usePresentation((s) => s.active);
   useEffect(() => {
     registerControls(ref.current);
     return () => registerControls(null);
@@ -37,7 +36,6 @@ function Controls() {
     <OrbitControls
       ref={ref}
       makeDefault
-      enabled={!presenting}
       target={VIEW_PRESETS.iso.target}
       enableDamping
       dampingFactor={0.12}
@@ -52,14 +50,9 @@ function Controls() {
 /** Canvas cursor: grab (idle) → grabbing while orbiting, move while panning (right / Shift+left / middle). */
 function CursorManager() {
   const { gl } = useThree();
-  const presenting = usePresentation((s) => s.active);
   useEffect(() => {
     const el = gl.domElement;
     attachCursor(el);
-    if (presenting) {
-      el.style.cursor = "default";
-      return () => attachCursor(null);
-    }
     const down = (e: PointerEvent) => {
       const pan = e.button === 2 || e.button === 1 || (e.button === 0 && (e.shiftKey || e.ctrlKey || e.metaKey));
       setGestureCursor(pan ? "move" : "grabbing");
@@ -83,7 +76,7 @@ function CursorManager() {
       clearTimeout(wheelT);
       attachCursor(null);
     };
-  }, [gl, presenting]);
+  }, [gl]);
   return null;
 }
 
@@ -106,6 +99,30 @@ function Effects() {
       <SMAA />
     </EffectComposer>
   );
+}
+
+/** Compile every shader up front (also for objects outside the view) whenever the scene or the environment map
+ *  changes, so a camera flight or a board swap does not freeze on first sight (slow on Mesa / ANGLE). */
+function Precompile() {
+  const { gl, scene, camera } = useThree();
+  const sceneVersion = useBench((s) => s.sceneVersion);
+  const seen = useRef({ v: -1, env: null as THREE.Texture | null });
+  const clips = usePresentation((s) => s.clips);
+  const warm = useRef<THREE.Texture[]>([]);
+  useEffect(() => {
+    // presentation: draw + upload the PCB textures of all recorded boards up front, one per frame
+    warm.current = Object.values(clips).map((c) => boardTexture(c.scene.board));
+  }, [clips]);
+  useFrame(() => {
+    const t = warm.current.shift();
+    if (t) gl.initTexture(t);
+    const k = seen.current;
+    if (k.v === sceneVersion && k.env === scene.environment) return;
+    k.v = sceneVersion;
+    k.env = scene.environment;
+    void gl.compileAsync(scene, camera).catch(() => {});
+  });
+  return null;
 }
 
 function RendererSetup() {
@@ -133,11 +150,13 @@ export default function Scene({ paused = false }: { paused?: boolean }) {
       onCreated={({ gl, camera, raycaster }) => {
         gl.toneMapping = THREE.NeutralToneMapping; // AgX looked washed out / hazy
         camera.layers.enable(1);
+        camera.layers.enable(2); // camera stand (Bench.tsx): main view only, not the offscreen top cam
         raycaster.layers.enable(1); // overlay handles (TCP drag) live on layer 1
       }}
       style={{ position: "absolute", inset: 0 }}
     >
       <RendererSetup />
+      <Precompile />
       <CursorManager />
       <color attach="background" args={["#0d0d0c"]} />
       <Suspense fallback={null}>

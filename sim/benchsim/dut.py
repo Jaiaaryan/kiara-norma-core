@@ -19,8 +19,8 @@ from pathlib import Path
 
 DUT_DIR = Path(__file__).resolve().parents[1] / "dut"
 CHANNELS = [f"{g}.{n}" for g in ("relay", "output") for n in ("one", "two", "three")]
-HORIZON_S = 60.0        # virtual seconds that get interpreted; periodic programs are extended from their last cycle
-MAX_STEPS = 200_000
+HORIZON_S = 300.0       # virtual seconds that get interpreted; periodic programs are extended from their last cycle
+MAX_STEPS = 1_000_000
 
 
 class DutError(Exception):
@@ -49,7 +49,7 @@ _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, as
 _CMP = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
         ast.GtE: operator.ge, ast.Is: operator.is_, ast.IsNot: operator.is_not}
 _SAFE_FUNCS = {"range": range, "int": int, "float": float, "abs": abs, "min": min, "max": max, "round": round,
-               "bool": bool, "len": len, "str": str}
+               "bool": bool, "len": len, "str": str, "list": list, "enumerate": lambda x: list(enumerate(x)), "zip": lambda *a: list(zip(*a)), "sum": sum}
 
 
 class _Interp:
@@ -123,8 +123,10 @@ class _Interp:
                     continue
         elif isinstance(st, ast.For):
             it = self.expr(st.iter, env)
-            if not isinstance(it, (range, list, tuple)):
-                raise DutError(f"line {st.lineno}: for loops only over range() or a list")
+            if isinstance(it, dict):
+                it = list(it)
+            if not isinstance(it, (range, list, tuple, str)):
+                raise DutError(f"line {st.lineno}: for loops only over range(), a list or a string")
             for v in it:
                 self.tick()
                 self.assign(st.target, v, env)
@@ -208,6 +210,16 @@ class _Interp:
             return self.expr(e.body if self.expr(e.test, env) else e.orelse, env)
         if isinstance(e, (ast.Tuple, ast.List)):
             return [self.expr(v, env) for v in e.elts]
+        if isinstance(e, ast.Dict):
+            return {self.expr(k, env): self.expr(v, env) for k, v in zip(e.keys, e.values)}
+        if isinstance(e, ast.Subscript):
+            base = self.expr(e.value, env)
+            if isinstance(e.slice, ast.Slice):
+                sl = e.slice
+                return base[slice(*(self.expr(x, env) if x is not None else None for x in (sl.lower, sl.upper, sl.step)))]
+            return base[self.expr(e.slice, env)]
+        if isinstance(e, ast.Attribute) and self.dotted(e) is None:
+            raise DutError(f"line {e.lineno}: attribute .{e.attr} is not supported on the twin")
         if isinstance(e, ast.JoinedStr):
             return ""
         if isinstance(e, ast.Call):
@@ -236,6 +248,13 @@ class _Interp:
             if name in _SAFE_FUNCS:
                 return _SAFE_FUNCS[name](*args)
             raise DutError(f"line {e.lineno}: call to '{name}' is not supported on the twin")
+        if path is None and isinstance(e.func, ast.Attribute):
+            obj = self.expr(e.func.value, env)
+            if isinstance(obj, str) and e.func.attr in ("upper", "lower", "strip", "split", "replace"):
+                return getattr(obj, e.func.attr)(*args)
+            if isinstance(obj, dict) and e.func.attr in ("get", "keys", "values", "items"):
+                r = getattr(obj, e.func.attr)(*args)
+                return r if e.func.attr == "get" else list(r)
         if path is None:
             raise DutError(f"line {e.lineno}: unsupported call")
         if path == "time.sleep":
@@ -304,7 +323,7 @@ class Program:
         self.events = it.events
         self.cycle: dict[str, tuple[float, float, int] | None] = {}   # channel -> (cycle start, period, toggles per cycle)
         for ch, ev in self.events.items():
-            self.cycle[ch] = _find_cycle([t for t, _ in ev]) if self.looping else None
+            self.cycle[ch] = _find_cycle([t for t, _ in ev][-2000:]) if self.looping else None
 
     def level(self, ch: str, t: float) -> bool:
         ev = self.events.get(ch) or []
@@ -333,8 +352,12 @@ class Program:
                 on += t1 - t
         n = len(inside)
         rise = next((t for t, l in inside if l), t0)
+        # one cycle as [level, seconds] (any pattern: morse, bursts, ...); the bench matches the measured trace against it
+        dwells = [[bool(l), round((inside[i + 1][0] if i + 1 < n else t0 + period) - t, 4)] for i, (t, l) in enumerate(inside)]
+        simple = n == 2 or (len({d for _, d in dwells}) == 1)
         return {"toggle_interval_s": round(period / n, 4), "period_s": round(period, 4), "frequency_hz": round(1 / period, 5),
-                "duty": round(on / period, 4), "t_rise": round(rise, 4), "simple": n == 2}
+                "duty": round(on / period, 4), "t_rise": round(rise, 4), "simple": n == 2, "regular": simple,
+                "changes": len(ev), "dwells": dwells}
 
     def analysis(self) -> dict:
         out: dict = {"relay": {}, "output": {}, "error": None}

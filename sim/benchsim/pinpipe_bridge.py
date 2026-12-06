@@ -26,6 +26,29 @@ if str(PINPIPE) not in sys.path:   # flat modules (they also run as stand-alone 
     sys.path.insert(0, str(PINPIPE))
 
 DEFAULTS = {"hover_mm": 20.0, "press_mm": 1.0, "zoom": True}
+CONFIG = Path(__file__).resolve().parents[1] / "config"
+# Checkerboard inner corners in pipeline table mm (calibrate_table.py: 9x6 inner corners, 25 mm, origin at a corner)
+CHECKER = {"nx": 9, "ny": 6, "square_mm": 25.0}
+CAL_JOG_MIN_MM = -5.0   # the offset jog may go a little below the model's table plane (arm sits too high)
+
+
+def offsets_path(bench: str) -> Path:
+    return CONFIG / f"arm_offsets_{bench}.json"
+
+
+def load_offsets(cfg: dict) -> dict[str, list[float]]:
+    """Global per-arm offset [dx, dy, dz] in table mm (= checkerboard axes, z up), added to every pipeline target.
+    Settings -> Arm offsets measures it: offset = where the model thinks the tip is - where it really is."""
+    import json  # noqa: PLC0415
+    p = offsets_path(cfg["bench"]["id"])
+    saved = json.loads(p.read_text()) if p.exists() else {}
+    return {a["name"]: [float(v) for v in (saved.get(a["name"]) or [0.0, 0.0, 0.0])][:3] for a in cfg["arms"]}
+
+
+def save_offsets(cfg: dict, offsets: dict[str, list[float]]):
+    import json  # noqa: PLC0415
+    offsets_path(cfg["bench"]["id"]).write_text(
+        json.dumps({k: [round(float(v), 2) for v in o] for k, o in offsets.items()}, indent=1) + "\n")
 BASE_YAW_AXIS_URDF_Y = 0.042489   # = sim/pinpipe/elrobot_kinematics.py (that module needs scipy)
 
 
@@ -110,6 +133,8 @@ class PinPipeBridge:
         self.fault: str | None = None
         self.phi, self.shift, self.fit_rms = 0.0, np.zeros(2), 0.0
         self._estop_seen = False
+        self.offsets = load_offsets(cfg)
+        self.cal_target: dict[str, list[float]] = {}   # arm -> checkerboard corner it was last sent to (table mm)
 
     # ---------------------------------------------------------------- frames
     def to_table(self, x_mm: float, y_mm: float) -> tuple[float, float]:
@@ -157,8 +182,9 @@ class PinPipeBridge:
             by_robot = {self.pipe.arms[r].name: arm for arm, r in self.links.items()}
             self.pipe.on_target = lambda robot, q: self.sim.set_ghost(by_robot.get(robot, robot), q)
             self.phi, self.shift, self.fit_rms = fit_table_to_fixture(self.pipe.table, self.cfg["fixture"])
+            pipeline.SAFETY = False   # real mode: user's call, no clearance / desk / other-arm checks
             if self.fit_rms > 5.0:
-                raise RuntimeError(f"pin pipeline: its marker layout and the fixture's differ by {self.fit_rms:.1f} mm rms "
+                self.sim.log("warn", f"pin pipeline: its marker layout and the fixture's differ by {self.fit_rms:.1f} mm rms "
                                    "(sheets moved? re-run sim/pinpipe/calibrate_table.py or the top-camera calibration)")
             angles = self.pipe.connect()
         except Exception as e:
@@ -266,9 +292,10 @@ class PinPipeBridge:
             raise self._error("pin pipeline: probe needs frame='fixture'")
         tx, ty = self.to_table(x, y)
         contact = self.board_top_mm() + max(0.0, height_mm)
-        res = await self._call(self.pipe.probe, self._robot(arm), tx, ty, contact,
+        ox, oy, oz = self.offsets.get(arm, [0.0, 0.0, 0.0])
+        res = await self._call(self.pipe.probe, self._robot(arm), tx + ox, ty + oy, contact + oz,
                                hover_mm=float(self.opts["hover_mm"]), press_mm=float(self.opts["press_mm"]))
-        fx, fy = self.to_fixture(*res["tip_mm"])
+        fx, fy = self.to_fixture(res["tip_mm"][0] - ox, res["tip_mm"][1] - oy)   # real tip = model tip - offset
         return {"ok": True, "arm": arm, "target_fixture_mm": [round(x, 2), round(y, 2)],
                 "tcp_fixture_mm": [round(fx, 2), round(fy, 2)], "touched": True,
                 "plan": {"tilt_deg": round(res["tilt_deg"], 1)},
@@ -317,3 +344,53 @@ class PinPipeBridge:
         """No joint planning for two arms here: take the first reference; reach is checked when the arm moves."""
         ref = references[0] if references else {}
         return {"ok": bool(references), "reference": ref.get("id"), "tried": []}
+
+    # ---------------------------------------------------------------- global arm offsets (Settings -> Arm offsets)
+    def _tip(self, robot: str) -> dict:
+        return self.pipe.jog_tip(robot, 0.0, 0.0, 0.0)   # no move: model tip in table mm + height
+
+    async def cal_goto(self, arm: str, x_mm: float, y_mm: float, height_mm: float) -> dict:
+        """Needle (with the current offset) onto checkerboard corner (x, y) table mm, height_mm above the sheet."""
+        robot = self._robot(arm)
+        ox, oy, oz = self.offsets.get(arm, [0.0, 0.0, 0.0])
+        await self._call(self.pipe.probe, robot, x_mm + ox, y_mm + oy, height_mm + oz,
+                         hover_mm=float(self.opts["hover_mm"]), press_mm=0.0)
+        self.cal_target[arm] = [float(x_mm), float(y_mm), float(height_mm)]
+        return await self.cal_state(arm)
+
+    async def cal_jog(self, arm: str, dx: float, dy: float, dz: float) -> dict:
+        """Straight tip move in table mm (checkerboard axes, z up); may go a little below the model's table plane."""
+        await self._call(self.pipe.jog_tip, self._robot(arm), dx, dy, dz, min_height_mm=CAL_JOG_MIN_MM)
+        return await self.cal_state(arm)
+
+    async def cal_lift(self, arm: str) -> dict:
+        """Back up to hover height above where the needle is (after a descent or a jog)."""
+        robot = self._robot(arm)
+        await self._call(self.pipe.retract, robot)
+        h = (await self._call(self._tip, robot))["height_mm"]
+        if h < float(self.opts["hover_mm"]):
+            await self._call(self.pipe.jog_tip, robot, 0.0, 0.0, float(self.opts["hover_mm"]) - h,
+                             min_height_mm=CAL_JOG_MIN_MM)
+        return await self.cal_state(arm)
+
+    async def cal_state(self, arm: str) -> dict:
+        t = await self._call(self._tip, self._robot(arm))
+        out = {"ok": True, "arm": arm, "model_tip_mm": [round(t["tip_mm"][0], 2), round(t["tip_mm"][1], 2),
+                                                        round(t["height_mm"], 2)],
+               "target_mm": self.cal_target.get(arm), "offset_mm": self.offsets.get(arm)}
+        if arm in self.cal_target:   # offset that would put the needle where it is now onto the target
+            tgt = self.cal_target[arm]
+            out["measured_offset_mm"] = [round(out["model_tip_mm"][i] - (tgt[i] if i < 2 else 0.0), 2) for i in range(3)]
+        return out
+
+    async def cal_accept(self, arm: str, with_z: bool) -> dict:
+        """The needle is now exactly on the corner (touching when with_z): save offset = model tip - corner."""
+        if arm not in self.cal_target:
+            raise self._error("send the arm to a checkerboard corner first")
+        st = await self.cal_state(arm)
+        off = list(st["measured_offset_mm"])
+        if not with_z:
+            off[2] = self.offsets.get(arm, [0.0, 0.0, 0.0])[2]
+        self.offsets[arm] = off
+        save_offsets(self.cfg, self.offsets)
+        return await self.cal_state(arm)

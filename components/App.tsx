@@ -2,13 +2,12 @@
 import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { listBenches, switchBench } from "@/lib/bench";
+import { DEFAULT_BENCH, listBenches, setBenchMode, switchBench } from "@/lib/bench";
 import { captureCamera } from "@/lib/cameras";
 import { deployDut, getDut, resetDut } from "@/lib/dut";
 import { generatePlan, runPlan } from "@/lib/executor";
 import { lintPlan } from "@/lib/lint";
 import { resetLoop, startLoop, stopLoop, useLoop } from "@/lib/loop";
-import { canNudge, nudgeBoard } from "@/lib/nudge";
 import { usePresentation } from "@/lib/presentation";
 import { connectSim, simPost, skill } from "@/lib/sim";
 import { useBench, useSettings } from "@/lib/store";
@@ -24,25 +23,6 @@ import { RunHud } from "./ui/RunHud";
 import { ViewBar } from "./ui/ViewBar";
 
 const Scene = dynamic(() => import("./scene/Scene"), { ssr: false });
-
-/** ↑ pushes the board away, ↓ pulls it towards you (sim, automation_hat). Hold to repeat. */
-function BoardNudgeKeys() {
-  useEffect(() => {
-    const keyDown = (e: KeyboardEvent) => {
-      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.isContentEditable || target?.closest("input, textarea, select, [role=dialog]")) return;
-      if (useBench.getState().page === "manual") return; // arrows jog the tool there (ManualPanel)
-      if (!canNudge()) return;
-      e.preventDefault();
-      void nudgeBoard(e.key === "ArrowUp" ? "push" : "pull");
-    };
-    window.addEventListener("keydown", keyDown, true);
-    return () => window.removeEventListener("keydown", keyDown, true);
-  }, []);
-  return null;
-}
 
 function SimLink() {
   const connected = useBench((s) => s.connected);
@@ -82,6 +62,38 @@ function SimLink() {
     void getDut();
   }, [connected, boardId, benchId]);
   return null;
+}
+
+/** The main page always opens in simulation on the hackathon bench: if the server was left in real mode or on
+ *  the lab bench, switch it back once per load. Real stays one click away (bottom bar); the lab bench is only
+ *  shown by the /present tab (recordings, never touches the server). */
+function StartInSim() {
+  const mode = useBench((s) => s.state?.mode);
+  const benchId = useBench((s) => s.scene?.bench?.id);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (done || !mode || !benchId) return;
+    setDone(true);
+    void (async () => {
+      if (mode === "real") await setBenchMode("sim");
+      if (benchId !== DEFAULT_BENCH) await switchBench(DEFAULT_BENCH);
+    })();
+  }, [mode, benchId, done]);
+  return null;
+}
+
+function PresentationLoading() {
+  const scene = useBench((s) => s.scene);
+  const error = usePresentation((s) => s.error);
+  if (scene && !error) return null;
+  return (
+    <div className="absolute inset-0 grid place-items-center pointer-events-none">
+      <div className="glass px-corners p-6 max-w-[460px] text-center fade-in">
+        <div className="t-title text-[26px] mb-3">{error ? "Presentation unavailable" : "Loading"}</div>
+        {error && <p className="text-grey m-0">{error}. Record them: tools/make_presentation.py</p>}
+      </div>
+    </div>
+  );
 }
 
 function Offline() {
@@ -135,10 +147,20 @@ export default function App({ children }: { children: React.ReactNode }) {
   // arms can move (or are stopped): keep an E-stop on screen even when the bottom bar is hidden
   const hot = useBench((s) => s.running || Boolean(s.state?.estop) || Object.values(s.state?.arms ?? {}).some((a) => a.moving || Boolean(a.busy)));
   const loopRunning = useLoop((s) => s.running);
+  if (path === "/present") {
+    // the pitch, in its own tab: recorded lab bench + the presentation overlay (no sim server, starts by itself)
+    return (
+      <main className="fixed inset-0 overflow-hidden">
+        <Scene />
+        <PresentationLoading />
+        <PresentationOverlay />
+      </main>
+    );
+  }
   return (
     <main className="fixed inset-0 overflow-hidden">
       <SimLink />
-      {!document && <BoardNudgeKeys />}
+      <StartInSim />
       <EstopKey />
       {sceneReady && <Scene paused={document && !hot && !planning && !loopRunning} />}
       {document && <div className="absolute inset-0 bg-black" />}
@@ -156,7 +178,6 @@ export default function App({ children }: { children: React.ReactNode }) {
       {presenting && (hot || loopRunning) && <Estop floating />}
       <ReportOverlay />
       <OperatorDialog />
-      <PresentationOverlay />
     </main>
   );
 }

@@ -121,3 +121,40 @@ export function describeTimeline(t: Timeline): string {
   }
   return `switches every ${t.toggle_interval_s.toFixed(2)} s (${v(t.low)} / ${v(t.high)})`;
 }
+
+/** One cycle of an expected on/off pattern: [level, seconds] (from the twin's interpreter). */
+export type Dwell = [boolean, number];
+
+/**
+ * Match a measured timeline against a repeating on/off pattern (morse, bursts, any timing).
+ * Measured dwells = the complete ones between two level changes; they are slid along the expected cycle and the best
+ * alignment wins. A dwell matches when it is within max(0.3 s, 25 %) of the expected one.
+ */
+export function matchPattern(t: Timeline, cycle: Dwell[], need: number): { pass: boolean | null; matched: number; total: number; worst: number; text: string } {
+  const tr = t.transitions;
+  if (!cycle.length) return { pass: null, matched: 0, total: 0, worst: 0, text: "no expected pattern" };
+  if (t.low == null || t.high == null || tr.length < 2) return { pass: false, matched: 0, total: 0, worst: 0, text: describeTimeline(t) };
+  const mid = (t.low + t.high) / 2;
+  const first = (t.samples[0]?.[1] ?? 0) > mid;
+  const dw: Dwell[] = [];
+  for (let k = 0; k + 1 < tr.length; k++) dw.push([(k % 2 === 0) !== first, tr[k + 1] - tr[k]]); // state after transition k
+  const L = cycle.length;
+  let best = { bad: Infinity, worst: Infinity };
+  for (let o = 0; o < L; o++) {
+    if (cycle[o][0] !== dw[0][0]) continue;
+    let bad = 0,
+      worst = 0;
+    dw.forEach(([lv, d], j) => {
+      const [elv, ed] = cycle[(o + j) % L];
+      const err = Math.abs(d - ed);
+      if (lv !== elv || err > Math.max(0.3, 0.25 * ed)) bad++;
+      worst = Math.max(worst, err);
+    });
+    if (bad < best.bad || (bad === best.bad && worst < best.worst)) best = { bad, worst };
+  }
+  const total = dw.length;
+  const matched = Number.isFinite(best.bad) ? total - best.bad : 0;
+  const pass = best.bad === 0 && total >= need;
+  const text = `${matched}/${total} on/off times match the pattern${total < need ? ` (need ${need})` : ""}${Number.isFinite(best.worst) ? `, worst off by ${best.worst.toFixed(2)} s` : ""}`;
+  return { pass, matched, total, worst: Number.isFinite(best.worst) ? best.worst : 0, text };
+}

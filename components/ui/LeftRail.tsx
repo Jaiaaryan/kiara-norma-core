@@ -2,11 +2,10 @@
 import Link from "next/link";
 import { switchBench } from "@/lib/bench";
 import { useLoop } from "@/lib/loop";
-import { startPresentation } from "@/lib/presentation";
 import { useBench, type Page } from "@/lib/store";
 
 const ITEMS: { id: Page; label: string; hint: string }[] = [
-  { id: "loop", label: "Vibe", hint: "Program the Pi" },
+  { id: "loop", label: "HardCode", hint: "Program the Pi" },
   { id: "home", label: "Quick Test", hint: "Define a measurement" },
   { id: "manual", label: "Manual", hint: "Jog, probe and read" },
 ];
@@ -75,8 +74,8 @@ export function LeftRail({ path }: { path: string }) {
         <div className="text-grey mt-1 text-[10px]">Team HardCoders</div>
       </div>
       {inSimulator && (
-        <button className="rail-link mt-2 flex justify-between" disabled={!connected || mode === "real" || running || loopRunning} onClick={startPresentation} title="Walk through the twin with the arrow keys">
-          <span>▶ Present</span><span className="text-[10px] opacity-70">← →</span>
+        <button className="rail-link mt-2 flex justify-between" disabled={!connected} onClick={() => window.open("/present", "_blank")} title="Open the pitch in a new tab (arrow keys, drag to look around, R to resume)">
+          <span>▶ Present</span><span className="text-[10px] opacity-70">new tab ↗</span>
         </button>
       )}
       <div className="py-2 flex flex-col gap-1">

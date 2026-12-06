@@ -20,7 +20,7 @@ from pydantic import BaseModel
 
 from .dut import check as check_program, read_pi_source
 from . import armcal as armcal_mod, instruments, topcam, vision
-from .boards import list_boards
+from .boards import list_boards, load_board
 from .electrical import DMM_MODES
 from .scene import list_benches
 from .sim import Simulator
@@ -41,7 +41,7 @@ async def lifespan(_app: FastAPI):
     armcal = armcal_mod.ArmCal(sim)
     sim.start()
     tracker = topcam.TopCamTracker(sim)
-    sim.camera_source = (tracker.cfg() or {}).get("source", "twin") if tracker.cal else "twin"
+    sim.camera_source = "twin"   # sim mode = twin cameras; /api/mode switches to the real top camera
     tracker.start()
     yield
     tracker.stop()
@@ -202,6 +202,17 @@ async def set_board(req: BoardReq):
     return {"ok": True, "board": sim.board["id"], "scene_version": sim.scene_version}
 
 
+@app.get("/api/board/preview/{board_id}")
+def board_preview(board_id: str):
+    """Expanded layout of any board json (presentation showcase renders it; does not touch the sim)."""
+    if not board_id.replace("_", "").isalnum():
+        raise HTTPException(400, "bad board id")
+    try:
+        return _jsonable(load_board(board_id))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+
+
 @app.get("/api/board/definition")
 def board_definition():
     """Ground-truth layout (sim only - the AI must not use this)."""
@@ -230,7 +241,7 @@ class BoardPlaceReq(BaseModel):
 
 @app.post("/api/board/place")
 async def place_board(req: BoardPlaceReq):
-    """Manual page Alt+click: move the board centre to a fixture-frame point (sim only)."""
+    """Alt+click push / pull in the 3D view: move the board centre to a fixture-frame point (sim only)."""
     if active_skills:
         raise HTTPException(409, "Wait for the current robot skill to finish")
     try:
@@ -245,13 +256,25 @@ class ModeReq(BaseModel):
 
 
 @app.post("/api/mode")
-def set_mode(req: ModeReq):
+async def set_mode(req: ModeReq):
     try:
-        sim.set_mode(req.mode)
+        await asyncio.to_thread(sim.set_mode, req.mode)
     except RuntimeError as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    # real mode = real top camera (live board pose -> twin), sim mode = rendered twin cameras
+    want = "real" if sim.mode == "real" and tracker.cal is not None else "twin"
+    if want != sim.camera_source:
+        sim.camera_source = want
+        if want == "real":
+            try:
+                await asyncio.to_thread(lambda: tracker.process(tracker.grab()))
+            except Exception as e:  # noqa: BLE001
+                sim.log("warn", f"top camera: {e}")
+        else:
+            await asyncio.to_thread(sim.reset_board_pose)
+        sim.log("scene", f"overview camera -> {want}")
     return {"ok": True, "mode": sim.mode, "hardware": sim.hw.status() if sim.hw else None}
 
 
@@ -447,6 +470,95 @@ async def pin_locate(req: PinLocateReq):
     sim.log("vision", f"pin locate '{req.query[:60]}': "
                       + (f"({res['x_mm']}, {res['y_mm']}) mm, {res['confidence']}" if res["found"] else "not found"))
     return {"ok": True, **res}
+
+
+# ------------------------------------------------------------------ global arm offsets (pin pipeline, table mm)
+def _pin_or_409():
+    pin = _pinpipe()
+    if pin is None:
+        raise HTTPException(409, "connect the real robot first (real mode, pin pipeline)")
+    return pin
+
+
+@app.get("/api/armoffset")
+def armoffset_get():
+    """Per-arm offsets + the checkerboard (table mm) for the click-to-calibrate view in Settings."""
+    from .pinpipe_bridge import CHECKER, PINPIPE, load_offsets
+    pin = _pinpipe()
+    markers = {}
+    tp = PINPIPE / "table_calibration.json"
+    if tp.exists():
+        markers = json.loads(tp.read_text()).get("markers_mm", {})
+    return {"offsets": pin.offsets if pin else load_offsets(sim.cfg), "checker": CHECKER, "markers": markers,
+            "connected": pin is not None, "arms": list(pin.links) if pin else [],
+            "targets": pin.cal_target if pin else {}}
+
+
+class OffsetReq(BaseModel):
+    arm: str
+    offset_mm: list[float]
+
+
+@app.post("/api/armoffset/set")
+def armoffset_set(req: OffsetReq):
+    from .pinpipe_bridge import load_offsets, save_offsets
+    if req.arm not in {a["name"] for a in sim.cfg["arms"]} or len(req.offset_mm) != 3:
+        raise HTTPException(400, "arm unknown or offset is not [dx, dy, dz]")
+    pin = _pinpipe()
+    offs = pin.offsets if pin else load_offsets(sim.cfg)
+    offs[req.arm] = [float(v) for v in req.offset_mm]
+    save_offsets(sim.cfg, offs)
+    sim.log("armcal", f"{req.arm} offset {offs[req.arm]} mm")
+    return {"ok": True, "offsets": offs}
+
+
+class OffsetMoveReq(BaseModel):
+    arm: str
+    x_mm: float = 0.0
+    y_mm: float = 0.0
+    z_mm: float = 0.0
+    with_z: bool = False
+
+
+async def _offset_call(coro):
+    try:
+        return _jsonable(await coro)
+    except SkillError as e:
+        sim.log("skill_error", f"arm offset: {e}")
+        return {"ok": False, "error": str(e)}
+
+
+@app.post("/api/armoffset/goto")
+async def armoffset_goto(req: OffsetMoveReq):
+    """Needle onto checkerboard corner (x, y) table mm, z_mm above the sheet (with the arm's current offset)."""
+    pin = _pin_or_409()
+    if sim.estop:
+        raise HTTPException(423, "E-stop active")
+    sim.log("skill", f"offset check: {req.arm} -> corner ({req.x_mm:.0f}, {req.y_mm:.0f}) +{req.z_mm} mm")
+    return await _offset_call(pin.cal_goto(req.arm, req.x_mm, req.y_mm, req.z_mm))
+
+
+@app.post("/api/armoffset/jog")
+async def armoffset_jog(req: OffsetMoveReq):
+    pin = _pin_or_409()
+    if sim.estop:
+        raise HTTPException(423, "E-stop active")
+    return await _offset_call(pin.cal_jog(req.arm, req.x_mm, req.y_mm, req.z_mm))
+
+
+@app.post("/api/armoffset/accept")
+async def armoffset_accept(req: OffsetMoveReq):
+    pin = _pin_or_409()
+    res = await _offset_call(pin.cal_accept(req.arm, req.with_z))
+    if res.get("ok"):
+        sim.log("armcal", f"{req.arm} offset measured + saved: {res['offset_mm']} mm")
+    return res
+
+
+@app.post("/api/armoffset/lift")
+async def armoffset_lift(req: OffsetMoveReq):
+    pin = _pin_or_409()
+    return await _offset_call(pin.cal_lift(req.arm))
 
 
 @app.post("/api/skills/{name}")

@@ -37,12 +37,14 @@ from camera import CAMERA_HEIGHT_MM, PHOTO_SOURCE, FrameSource
 from goto_pin import (LIMIT_MARGIN, LOW_START_MM, MAX_SIDEWAYS_MM, MAX_STEP_DEG,
                       MIN_PATH_HEIGHT_MM, START_LIFT_MM, tips_between)
 
-DESCENT_STEP_MM = 10.0       # Schrittweite beim senkrechten Absenken
+DESCENT_STEP_MM = 10.0       # Schrittweite beim senkrechten Absenken (alter Weg, Punkt für Punkt)
+LINE_STEP_MM = 2.0           # Wegpunktabstand der geraden Bahn beim Absenken
 ARM_GAP_MM = 40.0            # so weit bleiben die Armglieder zweier Arme auseinander
 TOOL_GAP_MM = 8.0            # und so weit die beiden Werkzeuge (letztes Stück bis zur Spitze)
 DESCENT_SPEED = 0.2          # rad/s beim Absenken und Zurückziehen
 JOG_PATH_ERROR_MM = 1.0      # maximale Abweichung von der geraden Werkzeugbahn
 JOG_TRIM_RADIUS_MM = 9.0     # Korrekturen bleiben in Zielnähe
+SAFETY = True                # False (Twin im Real-Modus): keine Tisch-, Seitwärts- und Arm-Abstandsprüfungen
 
 
 class PipelineError(RuntimeError):
@@ -119,7 +121,7 @@ class PinPipeline:
         # Erst alle Arme lesen (zeigt fehlende Kalibrierung, bevor einer Kraft bekommt)
         angles = {name: arm.angles() for name, arm in self.arms.items()}
         for name, arm in self.arms.items():
-            arm.bus.set_torque(True)
+            arm.bus.set_torque(True)   # setzt auch die Reglerwerte (robot_control.GAINS)
             q = angles[name]
             lower = np.array([lim[0] for lim in arm.bus.JOINT_LIMITS]) + LIMIT_MARGIN
             upper = np.array([lim[1] for lim in arm.bus.JOINT_LIMITS]) - LIMIT_MARGIN
@@ -174,6 +176,8 @@ class PinPipeline:
     # ------------------------------------------------------------ Planen
     def _check_other_arms(self, arm: Arm, a, b, others=None) -> None:
         """Bleibt der Arm auf dem Stück von a nach b von den anderen Armen weg?"""
+        if not SAFETY:
+            return
         if others is None:
             others = [(o.name, o.skeleton(o.way[-1])) for o in self.arms.values() if o is not arm]
         if not others:
@@ -198,9 +202,18 @@ class PinPipeline:
         if not top.reachable:
             raise PipelineError(f"{arm.name}: Punkt über dem Ziel nicht erreichbar "
                                 f"(es fehlen {top.position_error * 1000:.0f} mm)")
+        # Absenken als gerade Bahn der Spitze in 2-mm-Schritten (Jacobi-Schritte, die Haltung
+        # kann nicht umspringen); gefahren wird sie am Stück (robot_control.stream_joints).
+        # Nur wenn das an einer Gelenkgrenze endet: wie früher Punkt für Punkt mit ik(seed).
+        try:
+            line = arm.model.line(top.angles, contact, step_mm=LINE_STEP_MM)
+        except ValueError:
+            line = None
         descent = [top]
         steps = max(1, math.ceil((hover[2] - contact[2]) * 1000 / DESCENT_STEP_MM))
         for k in range(1, steps + 1):
+            if line is not None:
+                break
             point = hover + (contact - hover) * (k / steps)
             step = arm.model.ik(point, seed=descent[-1].angles)
             turn = float(np.degrees(np.abs(step.angles - descent[-1].angles).max()))
@@ -222,20 +235,22 @@ class PinPipeline:
         tips = np.concatenate([tips_between(arm.model, a, b)
                                for a, b in zip(checked[:-1], checked[1:])])
         lowest = min(height_above_table(arm.cal, tip) for tip in tips)
-        if lowest < MIN_PATH_HEIGHT_MM:
+        if SAFETY and lowest < MIN_PATH_HEIGHT_MM:
             raise PipelineError(f"{arm.name}: Auf der Anfahrt käme die Spitze dem Tisch auf "
                                 f"{lowest:.0f} mm nahe. Arm vorher höher zurückziehen.")
-        down = [step.angles for step in descent]
+        down = [step.angles for step in descent] if line is None else [top.angles] + line
         down_tips = np.concatenate([tips_between(arm.model, a, b)
                                     for a, b in zip(down[:-1], down[1:])])
         sideways = float(np.linalg.norm(down_tips[:, :2] - contact[:2], axis=1).max() * 1000)
-        if sideways > MAX_SIDEWAYS_MM:
+        if SAFETY and sideways > MAX_SIDEWAYS_MM:
             raise PipelineError(f"{arm.name}: Beim Absenken würde die Spitze {sideways:.0f} mm "
                                 "seitlich ausweichen.")
         waypoints = approach[1:] + down[1:]
         for a, b in zip([approach[0]] + waypoints[:-1], waypoints):
             self._check_other_arms(arm, a, b)
-        return {"approach": approach[1:], "descent": down[1:], "tilt_deg": descent[-1].tilt_deg,
+        end_axis = arm.model.fk(down[-1])[1]
+        tilt = math.degrees(math.acos(float(np.clip(-end_axis[2], -1, 1))))
+        return {"approach": approach[1:], "descent": down[1:], "tilt_deg": tilt, "streamed": line is not None,
                 "lowest_mm": lowest, "sideways_mm": sideways}
 
     # ------------------------------------------------------------ Fahren
@@ -256,6 +271,18 @@ class PinPipeline:
                                     "der Arm hält seine Stellung")
             arm.way.append(np.asarray(angles, dtype=float))
 
+    def _stream(self, arm: Arm, waypoints) -> None:
+        """Dicht liegende Wegpunkte am Stück fahren (gerade Bahn der Spitze)."""
+        if not len(waypoints):
+            return
+        self._announce(arm, waypoints[-1])
+        ok = arm.bus.stream_joints([np.asarray(q, dtype=float) for q in waypoints])
+        if not ok:
+            arm.way.append(arm.angles())
+            raise PipelineError(f"{arm.name}: nicht angekommen (blockiert oder abgebrochen); "
+                                "der Arm hält seine Stellung")
+        arm.way.extend(np.asarray(q, dtype=float) for q in waypoints)
+
     def probe(self, name: str, x_mm: float, y_mm: float, contact_mm: float,
               hover_mm: float = 20.0, press_mm: float = 0.0, speed=None) -> dict:
         """Spitze von oben auf den Punkt (x_mm, y_mm) in contact_mm Höhe setzen.
@@ -271,7 +298,10 @@ class PinPipeline:
             hover = table_to_robot(arm.cal, x_mm, y_mm, contact_mm + hover_mm)
             plan = self._plan(arm, arm.way[-1], hover, contact)
             self._drive(arm, plan["approach"], speed)
-            self._drive(arm, plan["descent"], DESCENT_SPEED)
+            if plan["streamed"]:
+                self._stream(arm, plan["descent"])
+            else:
+                self._drive(arm, plan["descent"], DESCENT_SPEED)
             arm.down = len(plan["descent"])
             tip, axis = arm.model.fk(arm.angles())
             tx, ty = robot_to_table(arm.cal, tip[0], tip[1])
@@ -285,9 +315,16 @@ class PinPipeline:
         if not arm.down:
             return
         back = arm.way[-arm.down - 1:-1][::-1]
-        arm.down = 0
+        down, arm.down = arm.down, 0
         if back:
             self._announce(arm, back[-1])
+        if len(back) > 3:   # gerade Bahn des Absenkens: am Stück zurück
+            if not arm.bus.stream_joints(back):
+                arm.way.append(arm.angles())
+                raise PipelineError(f"{arm.name}: Zurückziehen nicht angekommen; "
+                                    "der Arm hält seine Stellung")
+            del arm.way[-down:]
+            return
         for angles in back:
             if not arm.bus.move_joints(angles, speed=DESCENT_SPEED):
                 arm.way.append(arm.angles())
@@ -345,7 +382,7 @@ class PinPipeline:
             tips = np.concatenate([tips_between(arm.model, a, b) for a, b in zip(checked[:-1], checked[1:])])
             lowest = min(height_above_table(arm.cal, t) for t in tips)
             ends = [height_above_table(arm.cal, arm.model.fk(q)[0]) for q in (checked[0], target)]
-            if lowest < min(min_height_mm, *ends) - 1.0:   # a jog may stay as low as it already is
+            if SAFETY and lowest < min(min_height_mm, *ends) - 1.0:   # a jog may stay as low as it already is
                 raise PipelineError(f"{arm.name}: unterwegs käme die Spitze dem Tisch auf {lowest:.0f} mm nahe")
             for a, b in zip(path[:-1], path[1:]):
                 self._check_other_arms(arm, a, b)
@@ -358,12 +395,12 @@ class PinPipeline:
         tip, axis = arm.model.fk(q)
         x0, y0 = robot_to_table(arm.cal, tip[0], tip[1])
         h0 = height_above_table(arm.cal, tip)
-        if h0 + d[2] < min_height_mm:
+        if SAFETY and h0 + d[2] < min_height_mm:
             raise PipelineError(f"{arm.name}: die Spitze käme unter {min_height_mm:.0f} mm über den Tisch")
         target = table_to_robot(arm.cal, x0 + d[0], y0 + d[1], h0 + d[2])
         delta = target - tip
         length_squared = float(delta @ delta)
-        floor = min(h0, min_height_mm)
+        floor = min(h0, min_height_mm) if SAFETY else -1e9
         if length_squared < 1e-12:
             return []
         lower, upper = self._limits(arm)
@@ -418,7 +455,7 @@ class PinPipeline:
                             def can_trim(start, target):
                                 tips = tips_between(arm.model, start, target)
                                 if (np.max(np.linalg.norm(tips - target_tip, axis=1)) * 1000 > JOG_TRIM_RADIUS_MM
-                                        or any(height_above_table(arm.cal, p) < min_height_mm for p in tips)):
+                                        or (SAFETY and any(height_above_table(arm.cal, p) < min_height_mm for p in tips))):
                                     return False
                                 try:
                                     self._check_other_arms(arm, start, target, others)

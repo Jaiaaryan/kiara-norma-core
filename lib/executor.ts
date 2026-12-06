@@ -40,7 +40,8 @@ let stopFlag = false;
 class AiOffline extends Error {}
 
 export async function aiPost<T>(path: string, body: unknown): Promise<T> {
-  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const ultra: Record<string, string> = useSettings.getState().aiUltraFast ? { "x-ai-ultrafast": "1" } : {};
+  const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json", ...ultra }, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
   if (r.status === 503) throw new AiOffline(data.error);
   if (!data.ok) throw new Error(data.error || `HTTP ${r.status}`);
@@ -51,9 +52,8 @@ const isSim = () => (useBench.getState().state?.mode ?? "sim") === "sim";
 /** Demo run (presentation / fast loop): sim ground truth + instrument interface, no AI vision. Set by generatePlan / runPlan. */
 let demoMode = false;
 let reuseMeterSetup = false;
-/** Real robot without cameras (default; Settings -> AI -> "real: use cameras" turns vision on): plan + pin positions
- *  from the twin's board model, no camera or AI vision at all; meter readings stay empty. Tests the arm motion. */
-const noVision = () => !isSim() && !useSettings.getState().realCameras;
+/** Real mode always uses the real top camera + vision; sim mode always the twin's cameras. */
+const noVision = () => false;
 /** Real robot on the pin pipeline (real.driver: pinpipe, sim/pinpipe): it locates the points itself on the top-camera
  *  photo and drives the arms with its own inverse kinematics; the twin only gives the order and mirrors the arms. */
 const pinPipeline = () => !isSim() && useBench.getState().state?.hardware?.driver === "pinpipe";
@@ -168,8 +168,16 @@ async function locatePoint(p: ProbePoint) {
     const known = oracleTarget(p);
     const height = known?.height_mm ?? KIND_HEIGHT_MM[p.target_kind];
     const query = p.target_query.replace(/\s*\[pad:[^\]]+\]/, "");
-    const r = await simPost<{ ok: boolean; found: boolean; x_mm: number | null; y_mm: number | null; confidence: string; label: string; error?: string }>("/api/pin/locate", { query, height_mm: height });
-    if (!r.ok || !r.found || r.x_mm == null || r.y_mm == null) throw new Error(`pin pipeline: ${r.error ?? `not found (${r.label})`}`);
+    const r = await simPost<{ ok: boolean; found: boolean; x_mm: number | null; y_mm: number | null; confidence: string; label: string; error?: string }>("/api/pin/locate", { query, height_mm: height })
+      .catch((e: Error) => ({ ok: false, found: false, x_mm: null, y_mm: null, confidence: "low", label: "", error: e.message }));
+    if (!r.ok || !r.found || r.x_mm == null || r.y_mm == null) {
+      // vision failed (no Claude CLI in docker, point not seen ...): the twin's board model (top-cam calibrated) knows the pad
+      if (known) {
+        setTarget(p.id, known);
+        return log("warn", `${p.id} ${p.label}: pin vision failed (${r.error ?? `not found ${r.label}`}) → board model (${known.x_mm}, ${known.y_mm}) mm`);
+      }
+      throw new Error(`pin pipeline: ${r.error ?? `not found (${r.label})`}`);
+    }
     const confidence = r.confidence === "high" ? 0.9 : r.confidence === "medium" ? 0.7 : 0.4;
     setTarget(p.id, { x_mm: r.x_mm, y_mm: r.y_mm, kind: known?.kind ?? p.target_kind, confidence, source: "pin-pipeline", label: r.label, height_mm: height });
     return log("ok", `${p.id} ${p.label}: pin pipeline (${r.x_mm}, ${r.y_mm}) mm · ${r.confidence} · "${r.label}"`);
@@ -189,14 +197,14 @@ async function locatePoint(p: ProbePoint) {
   try {
     // pass 1: whole board
     const c1 = await simPost<Crop>("/api/vision/crop", { image_id: pcb.image_id, center_mm: [b.cx_mm, b.cy_mm], size_mm: Math.max(b.w_mm, b.h_mm) + 10, out_px: 1024, grid_mm: 5 });
-    const r1 = (await aiPost<{ result: LocateResult }>("/api/ai/locate", { query: p.target_query, kind_hint: p.target_kind, image: c1.image, extent: c1, pass: 1 })).result;
+    const r1 = (await aiPost<{ result: LocateResult }>("/api/ai/locate", { query: p.target_query.replace(/\s*\[pad:[^\]]+\]/, ""), kind_hint: p.target_kind, image: c1.image, extent: c1, pass: 1 })).result;
     crops.push(c1.image);
     if (!r1.found || r1.x_mm == null || r1.y_mm == null) throw new Error(`not found: ${r1.reasoning}`);
     log("ai", `${p.id} coarse: (${r1.x_mm.toFixed(1)}, ${r1.y_mm.toFixed(1)}) "${r1.label_seen}" · ${(r1.confidence * 100).toFixed(0)}%`);
     // pass 2: zoom
     const c2 = await simPost<Crop>("/api/vision/crop", { image_id: pcb.image_id, center_mm: [r1.x_mm, r1.y_mm], size_mm: 16, out_px: 900, grid_mm: 1, marks: [{ x: r1.x_mm, y: r1.y_mm }] });
     crops.push(c2.image);
-    const r2 = (await aiPost<{ result: LocateResult }>("/api/ai/locate", { query: p.target_query, kind_hint: p.target_kind, image: c2.image, extent: c2, pass: 2 })).result;
+    const r2 = (await aiPost<{ result: LocateResult }>("/api/ai/locate", { query: p.target_query.replace(/\s*\[pad:[^\]]+\]/, ""), kind_hint: p.target_kind, image: c2.image, extent: c2, pass: 2 })).result;
     let x = r2.found && r2.x_mm != null ? r2.x_mm : r1.x_mm;
     let y = r2.found && r2.y_mm != null ? r2.y_mm : r1.y_mm;
     const kind = r2.kind !== "unknown" ? r2.kind : p.target_kind;
@@ -216,6 +224,11 @@ async function locatePoint(p: ProbePoint) {
       if (!t) throw new Error("AI offline and no sim pad reference in the target query");
       setTarget(p.id, { ...t, crops });
       return log("warn", `${p.id}: AI offline → sim ground truth ${t.label} at (${t.x_mm}, ${t.y_mm})`);
+    }
+    const t = oracleTarget(p);
+    if (t) {
+      setTarget(p.id, { ...t, source: "board-model", crops });
+      return log("warn", `${p.id} ${p.label}: vision failed (${(e as Error).message}) → board model (${t.x_mm}, ${t.y_mm}) mm`);
     }
     throw e;
   }
@@ -413,7 +426,8 @@ async function verifyContact(m: Measurement) {
     }
     if (!demoMode && fl.floating && sigSw && refSw && m.signal_kind === "switching") {
       log("info", `${m.id}: reading looks open, waiting for the signal to switch on before judging the contact`);
-      if (await waitForLevel((expectedInterval(m) ?? 1) * 2.5 + 0.5)) fl = { floating: false, why: "" };
+      const iv = expectedInterval(m);
+      if (await waitForLevel(iv != null ? iv * 2.5 + 0.5 : recordWindow(m) / 2)) fl = { floating: false, why: "" };
     }
     if (!fl.floating) {
       patch(m.id, { contact: { ok: true, attempts: attempt, reason: attempt ? `ok after ${attempt} reseat(s)` : "ok" } });
@@ -886,7 +900,7 @@ interface QuickCheck {
   expectation: Expectation;
 }
 
-export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number; relay?: number }; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
+export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; verification?: { interval?: number; relay?: number; duty?: number; pattern?: boolean; groundPad?: string }; quick?: QuickCheck } = {}): Promise<Plan | undefined> {
   const st = useBench.getState();
   if (st.planning || st.running || st.benchSwitching) return;
   demoMode = Boolean(opts.demo);
@@ -903,7 +917,7 @@ export async function generatePlan(opts: { fromSpec?: boolean; demo?: boolean; v
       source = "quick";
     } else if (fromSpec && dut?.spec.checks.length) {
       // The board maps named nets to labeled terminals. The firmware cannot change the acceptance criteria.
-      ai = fallbackPlan("", { fromSpec: true, interval: opts.verification?.interval, relay: opts.verification?.relay, visual: !groundTruth() });
+      ai = fallbackPlan("", { fromSpec: true, interval: opts.verification?.interval, relay: opts.verification?.relay, duty: opts.verification?.duty, pattern: opts.verification?.pattern, groundPad: opts.verification?.groundPad, visual: !groundTruth() });
       source = opts.verification ? "verification" : "spec";
     } else if (groundTruth()) {
       log("info", isSim() ? "Sim ground-truth mode: plan from the board netlist" : "Real run without cameras: plan + pin positions from the twin's board model");
@@ -1137,7 +1151,7 @@ export const isGroundNet = (n: string | null) => ["GND", "AGND", "DGND", "PGND",
 const RELAY_WORDS = ["one", "two", "three"];
 
 /** Keyword plan using the sim's ground-truth netlist (demo without an OpenAI key, ground-truth mode). */
-export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?: boolean; interval?: number; relay?: number; quick?: QuickCheck } = {}): PlanAI {
+export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?: boolean; interval?: number; relay?: number; duty?: number; pattern?: boolean; groundPad?: string; quick?: QuickCheck } = {}): PlanAI {
   const b = useBench.getState().scene?.board;
   if (!b) throw new Error("No board is loaded.");
   const dut = useBench.getState().dut;
@@ -1166,7 +1180,7 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
         ? `GND screw in the paired power GND terminals, ${ordinal === 10 ? "closer to" : "farther from"} the relay terminals. Target the screw head.`
         : `GND screw next to the ${ordinal === 4 ? "digital output" : "digital input"} group. Target the screw head.`;
     }
-    points.push({ id, label: `${pad.label} (${pad.ref})`, target_query: opts.visual ? query : `${query} [pad:${pad.id}]`, target_kind: padKind(pad.kind), is_ground: ground });
+    points.push({ id, label: `${pad.label} (${pad.ref})`, target_query: `${query} [pad:${pad.id}]`, target_kind: padKind(pad.kind), is_ground: ground });
     pointIds.set(pad.id, id);
     return id;
   };
@@ -1177,6 +1191,11 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
       .map((g) => ({ g, d: Math.hypot(g.pos[0] - pad.pos[0], g.pos[1] - pad.pos[1]) }))
       .filter((o) => o.d > (pad.kind === "screw_terminal" ? 6.9 : 5))
       .sort((a, c) => {
+        // follow-up prompt: the AI picked the black probe's GND terminal
+        if (opts.groundPad) {
+          const chosen = Number(c.g.id === opts.groundPad) - Number(a.g.id === opts.groundPad);
+          if (chosen) return chosen;
+        }
         // The separated side-terminal ground gives the two Automation HAT wrists clearance.
         if (/^RELAY\d_COM$/.test(pad.net)) {
           const preference = Number(c.g.id === "T2.4") - Number(a.g.id === "T2.4");
@@ -1262,9 +1281,14 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
   const relayIdx = relayN ? (/\d/.test(relayN) ? +relayN : RELAY_WORDS.indexOf(relayN) + 1) : null;
   const wantsSpec = opts.fromSpec || !p.trim() || /relay|switch|toggl|blink|firmware|program|spec|code/.test(p);
   // Vibe on relay 2/3: same acceptance limits as the board's relay 1 spec, moved to that relay's terminals
-  const specChecks = (dut?.spec.checks ?? []).map((c) => opts.relay && opts.relay !== 1
-    ? { ...c, net: c.net.replace("RELAY1", `RELAY${opts.relay}`), label: c.label.replace("Relay 1", `Relay ${opts.relay}`) }
-    : c);
+  // Vibe with any pattern (morse ...): only the levels come from the spec; the timing is checked against the twin's pattern
+  const specChecks = (dut?.spec.checks ?? []).filter((c) => !opts.pattern || (c.quantity !== "toggle_interval" && c.quantity !== "duty_cycle")).map((c) => {
+    const moved = opts.relay && opts.relay !== 1
+      ? { ...c, net: c.net.replace("RELAY1", `RELAY${opts.relay}`), label: c.label.replace("Relay 1", `Relay ${opts.relay}`) }
+      : c;
+    // vibe with its own on/off ratio: duty from the twin, ±10 %
+    return opts.duty != null && c.quantity === "duty_cycle" ? { ...moved, nominal: opts.duty, min: Math.max(0, opts.duty - 10), max: Math.min(100, opts.duty + 10) } : moved;
+  });
   if (specChecks.length && wantsSpec) {
     const nets = [...new Set(specChecks.map((c) => c.net))].filter((n) => !relayIdx || !/RELAY\d/.test(n) || n.includes(`RELAY${relayIdx}`));
     for (const net of nets) {
@@ -1275,11 +1299,11 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
         continue;
       }
       if (opts.fromSpec && !refsFor(pad).length) throw new Error(`No GND point for spec net ${net}`);
-      const switching = cs.some((c) => c.quantity === "toggle_interval");
+      const switching = Boolean(opts.pattern) || cs.some((c) => c.quantity === "toggle_interval");
       const interval = opts.interval;
       push(
         pad,
-        cs.find((c) => c.quantity === "toggle_interval")?.label.replace(/\s*toggle interval/i, " switching") ?? cs[0].label,
+        cs.find((c) => c.quantity === "toggle_interval")?.label.replace(/\s*toggle interval/i, " switching") ?? (opts.pattern ? `Relay ${opts.relay ?? 1} pattern` : cs[0].label),
         `Verify ${net} against the specification.`,
         switching ? "switching" : "dc_level",
         cs.map((c) => interval != null && c.quantity === "toggle_interval"
@@ -1307,7 +1331,7 @@ export function fallbackPlan(prompt: string, opts: { fromSpec?: boolean; visual?
     if (pad) add(pad, `Signal on pin ${pin}`, "signal check");
   }
   return {
-    board_summary: opts.fromSpec ? `${b.name} · ${opts.interval == null ? dut?.spec.text ?? "" : `Relay ${opts.relay ?? 1} toggles every ${opts.interval} s`}` : `${b.name} · sim netlist`,
+    board_summary: opts.fromSpec ? `${b.name} · ${opts.pattern ? `Relay ${opts.relay ?? 1} pattern` : opts.interval == null ? dut?.spec.text ?? "" : `Relay ${opts.relay ?? 1} toggles every ${opts.interval} s`}` : `${b.name} · sim netlist`,
     assumptions: [
       ...(opts.fromSpec ? dut?.setup ?? [] : []),
       opts.visual ? "The cameras locate named terminals on the physical board." : "The simulator supplies the coordinates of the named probe points.",

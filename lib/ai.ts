@@ -3,6 +3,7 @@
 import OpenAI from "openai";
 import { zodTextFormat } from "openai/helpers/zod";
 import type { z } from "zod";
+import { headers } from "next/headers";
 
 export const MODEL = process.env.OPENAI_MODEL || "gpt-5.5";
 export const FAST_MODEL = process.env.OPENAI_FAST_MODEL || "gpt-5.4-mini";
@@ -36,11 +37,15 @@ export async function structured<T extends z.ZodType>(opts: {
   for (const im of opts.images ?? []) {
     content.push({ type: "input_image", image_url: im.url, detail: im.detail ?? "high" });
   }
+  // Settings -> AI -> "ultra fast": client sends x-ai-ultrafast; priority processing tier + effort capped at low.
+  const ultra = await headers().then((h) => h.get("x-ai-ultrafast") === "1").catch(() => false);
+  const effort = ultra && (opts.effort === "medium" || opts.effort === "high") ? "low" : (opts.effort ?? "low");
   const parse = (model: string) => ai().responses.parse({
     model,
     instructions: opts.system,
     input: [{ role: "user", content }],
-    reasoning: { effort: opts.effort ?? "low" },
+    reasoning: { effort },
+    ...(ultra ? { service_tier: "priority" as const } : {}),
     text: { format: zodTextFormat(opts.schema, opts.name) },
   });
   const model = opts.model ?? MODEL;

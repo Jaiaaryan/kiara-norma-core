@@ -45,7 +45,7 @@ BASE_YAW_AXIS_URDF_Y = 0.042489
 # und "Wunschhaltung", zu der die Lösung hingezogen wird.
 READY_DOWN = np.array([0.0, 0.48, -0.12, -0.05, 0.0, 1.26, 0.0])
 
-LIMIT_MARGIN = 0.03        # rad Abstand zu den Gelenkgrenzen
+LIMIT_MARGIN = 0.10        # rad Abstand zu den Gelenkgrenzen (an einem Anschlag spricht mit I-Anteil der Überlastschutz an)
 POSITION_TOLERANCE = 5e-4  # m; darüber gilt ein Ziel als nicht erreicht
 W_POSITION = 1000.0        # 1 mm Positionsfehler zählt 1
 W_REGULAR = 0.02           # schwacher Zug zur Wunschhaltung
@@ -209,6 +209,53 @@ class Elrobot:
         self.preferred_yaw_offset = float(best[0] - azimuth)
         self.preferred[0] = self.preferred_yaw_offset
         return self.preferred.copy()
+
+    def line(self, q_start, target, step_mm: float = 2.0, axis_weight: float = 0.05,
+             max_error_mm: float = 0.3) -> list:
+        """Gelenkwinkel für eine gerade Bahn der Spitze von der Haltung q_start nach target,
+        ein Wegpunkt je step_mm; die Werkzeugrichtung bleibt wie am Start.
+
+        Gerechnet in kleinen Schritten über die Jacobi-Matrix (gedämpfte kleinste Quadrate):
+        Jeder Wegpunkt liegt dicht am vorigen, die Haltung kann also nicht umspringen, wie es
+        bei ik(seed=...) an den Gelenkgrenzen vorkommt. Geht es nicht weiter (Grenze,
+        Reichweite), ist das ein ValueError; gefahren ist dann noch nichts."""
+        q = np.asarray(q_start, dtype=float).copy()
+        target = np.asarray(target, dtype=float)
+        lo, hi = self.lower + 0.06, self.upper - 0.06
+        tip0, axis0 = self.fk(q)
+        steps = max(1, math.ceil(np.linalg.norm(target - tip0) * 1000.0 / step_mm))
+
+        def error(q, goal):
+            tip, axis = self.fk(q)
+            return np.concatenate([goal - tip, (axis0 - axis) * axis_weight])
+
+        way = []
+        for k in range(1, steps + 1):
+            goal = tip0 + (target - tip0) * (k / steps)
+            for round_ in range(12):
+                if round_ == 6:
+                    # an einer Grenze: die Werkzeugrichtung darf nachgeben, die Position nicht
+                    axis_weight = axis_weight * 0.1
+                e = error(q, goal)
+                if np.linalg.norm(e[:3]) < 2e-5:
+                    break
+                J = np.empty((6, 7))
+                for j in range(7):
+                    dq = np.zeros(7)
+                    dq[j] = 1e-5
+                    J[:, j] = -(error(q + dq, goal) - e) / 1e-5
+                J[:, (q <= lo) | (q >= hi)] *= 0.05   # an einer Grenze: die anderen Gelenke übernehmen
+                step = J.T @ np.linalg.solve(J @ J.T + 1e-8 * np.eye(6), e)
+                biggest = np.abs(step).max()
+                if biggest > 0.05:
+                    step *= 0.05 / biggest
+                q = np.clip(q + step, lo, hi)
+            miss = float(np.linalg.norm(error(q, goal)[:3])) * 1000.0
+            if miss > max_error_mm:
+                raise ValueError(f"gerade Bahn endet nach {k - 1} von {steps} Schritten "
+                                 f"(Gelenkgrenze oder Reichweite, es fehlen {miss:.1f} mm)")
+            way.append(q.copy())
+        return way
 
     def ik(self, target, direction=(0.0, 0.0, -1.0), seed=None,
            min_clearance: float = 0.04) -> IKResult:

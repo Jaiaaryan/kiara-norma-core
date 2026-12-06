@@ -1,53 +1,48 @@
 "use client";
-import { useEffect } from "react";
-import { useLoop, type LoopPhase } from "@/lib/loop";
-import { STEPS, usePresentation } from "@/lib/presentation";
-import { SIM_URL } from "@/lib/sim";
+import { SHOWCASE, STEPS, usePresentation } from "@/lib/presentation";
 
-const liveHeadings: Record<LoopPhase, string> = {
-  idle: "Check *relay 1*",
-  code: "Write the *program*",
-  deploy: "Load the *relay program*",
-  plan: "Target interval *1 s*",
-  probe: "Probe *relay 1*",
-  measure: "Measure the *switching interval*",
-  judge: "Check the *timing*",
-  fix: "Repair the *delay*",
-  done: "Relay timing *verified*",
-  failed: "Verification *failed*",
-  stopped: "Simulation *stopped*",
-};
-
-function Heading({ text }: { text: string }) {
-  return <h1 className="pz-title">{text.split("*").map((part, i) => i % 2 ? <em key={i}>{part}</em> : part)}</h1>;
+export function Accent({ text }: { text: string }) {
+  return <>{text.split("*").map((part, i) => (i % 2 ? <em key={i}>{part}</em> : part))}</>;
 }
 
-function LiveHeading() {
-  const phase = useLoop((s) => s.phase);
-  const running = useLoop((s) => s.running);
-  const interval = useLoop((s) => s.iterations.at(-1)?.timeline?.toggle_interval_s);
-  const probeStep = useLoop((s) => s.phase === "probe" ? s.message : "");
-  const failure = useLoop((s) => s.error);
-  useEffect(() => {
-    if (!running) return;
-    const clock = new WebSocket(SIM_URL.replace(/^http/, "ws") + "/ws/presentation");
-    return () => clock.close();
-  }, [running]);
-  const text = phase === "done" && interval != null
-    ? `Verified *${interval.toFixed(2)} s*`
-    : probeStep ? probeStep.replace(/\b(board|probe point|ground|signal|contact|probes)\b/i, "*$&*") : liveHeadings[phase];
-  return <div aria-live="polite" title={failure ?? undefined}><Heading text={text} /></div>;
+function Showcase() {
+  const board = usePresentation((s) => s.board);
+  const b = SHOWCASE[board];
+  return (
+    <>
+      <div className="pz-kicker">
+        <span>Any board, any test</span>
+        <span className="pz-count">{board + 1} / {SHOWCASE.length}</span>
+      </div>
+      <div key={board} className="pz-swap">
+        <h1 className="pz-title">{b.name}</h1>
+        <p className="pz-sub"><span className="pz-ok">✓</span> <Accent text={b.test} /></p>
+      </div>
+      <div className="pz-bar" aria-hidden="true">
+        {SHOWCASE.map((s, i) => <i key={s.board} className={i < board ? "done" : i === board ? "on" : ""} />)}
+      </div>
+    </>
+  );
 }
 
 export function StepWindow({ step }: { step: number }) {
-  const { id, sentence } = STEPS[step];
+  const def = STEPS[step];
   const error = usePresentation((s) => s.error);
-  const live = id === "loop";
+  const title = def.id === "title";
   return (
-    <section className={`pz-win ${live ? "live" : ""}`}>
+    <section className={`pz-win ${title ? "hero" : ""}`}>
       <div className="pz-card px-corners">
-        {error ? <div title={error}><Heading text="Bench *unavailable*" /></div> : live ? <LiveHeading /> : <Heading text={sentence} />}
-        {!error && id === "goal" && <p className="pz-hint"><kbd>↑</kbd> push the board · <kbd>↓</kbd> pull</p>}
+        {error ? (
+          <h1 className="pz-title">Bench <em>unavailable</em></h1>
+        ) : def.showcase ? (
+          <Showcase />
+        ) : (
+          <>
+            {def.kicker && <div className="pz-kicker"><span>{def.kicker}</span></div>}
+            <h1 className="pz-title"><Accent text={def.title} /></h1>
+            {def.sub && <p className="pz-sub">{def.sub}</p>}
+          </>
+        )}
       </div>
     </section>
   );

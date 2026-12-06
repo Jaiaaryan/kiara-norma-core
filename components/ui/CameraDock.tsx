@@ -14,10 +14,8 @@ function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick:
   const label = useBench((s) => s.scene?.cameras[role]?.label) ?? LABEL[role];
   const [err, setErr] = useState<string | null>(null);
   const ip = useBench((s) => !!s.scene?.cameras[role]?.real?.url);
-  // network camera (top cam): real frame over the twin render. sim: twin -> 50 % blend -> real, real: always real
-  const [mix, setMix] = useState(0);
-  const source = useBench((s) => s.state?.camera_source ?? "twin");
-  const realAlpha = ip ? (mode === "real" || source === "real" ? 1 : mix) : 0;
+  // network camera (top cam): real mode shows the real frame, sim mode the twin render
+  const realAlpha = ip && mode === "real" ? 1 : 0;
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
     if (!realAlpha) return;
@@ -91,20 +89,6 @@ function Tile({ role, big, onClick }: { role: CameraRole; big: boolean; onClick:
       {realAlpha > 0 && src && (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={src} alt="" className="absolute inset-0 w-full pointer-events-none" style={{ aspectRatio: "16/9", opacity: realAlpha }} />
-      )}
-      {ip && mode === "sim" && source === "twin" && (
-        <span
-          role="button"
-          tabIndex={0}
-          className="absolute right-0 top-0 t-span text-[10px] uppercase tracking-[0.08em] hover:text-yellow"
-          title="Twin render / 50 % blend with the real top camera / real camera"
-          onClick={(e) => {
-            e.stopPropagation();
-            setMix((m) => (m === 0 ? 0.5 : m === 0.5 ? 1 : 0));
-          }}
-        >
-          {mix === 0 ? "twin" : mix === 1 ? "real" : "blend"}
-        </span>
       )}
       {err && <span className="absolute left-2 bottom-2 text-[10px] text-red t-span">{err}</span>}
     </button>

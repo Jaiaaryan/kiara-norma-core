@@ -53,8 +53,8 @@ instruments:
     yaw_deg: 0
     size: [0.384, 0.127, 0.208]    # w, d, h (spec sheet)
     tilt_deg: 6                    # front feet tilt
-    screen: {center: [-0.0825, 0.123], size: [0.155, 0.092]}   # front-face coords (x from center, z from bottom), measured from photo
-    jacks: {CH1: [0.0428, 0.015], CH2: [0.0717, 0.0151], CH3: [0.1009, 0.0152], CH4: [0.1301, 0.0154]}
+    screen: {center: [-0.0868, 0.128], size: [0.164, 0.090]}   # front-face coords (x from center, z from bottom), on the rectified photo
+    jacks: {CH1: [0.0485, 0.0168], CH2: [0.0811, 0.0169], CH3: [0.114, 0.0171], CH4: [0.1469, 0.0173]}
     front_texture: /textures/scope_front.jpg     # rectified from the real bench photo (tools/make_scope_texture.py)
     scpi: null                      # e.g. "192.168.1.60:3000" (GDS-1000B LAN socket) or null
   dmm:
@@ -71,7 +71,7 @@ instruments:
 cables:   # probe leads: one simulated cable jack -> route waypoints (on the table) -> `length` m of free slack -> gripper;
           # clips = route indices pinned by a cable clip (default: the last one). static = drawn once (both ends fixed)
   - {name: red_probe_lead, from: {adapter: red}, to: {arm: leader}, length: 0.38, radius: 0.0018, segments: 16, color: "#c41e1e",
-     route: [[0.109, 0.162, 0.026], [0.061, 0.149, 0.010], [-0.205, 0.180, 0.009], [-0.229, 0.131, 0.024]]}
+     route: [[0.109, 0.162, 0.026], [0.061, 0.149, 0.010], [-0.205, 0.180, 0.009], [-0.215, 0.200, 0.012]]}   # clip behind the leader base (leads collide with the arms)
   - {name: black_probe_lead, from: {adapter: black}, to: {arm: follower}, length: 0.42, radius: 0.0018, segments: 14, color: "#161616",
      route: [[0.098, 0.168, 0.013], [0.276, 0.154, 0.024], [0.234, 0.132, 0.024]]}
   - {name: dmm_patch_red, from: {adapter: red}, to: {instrument: dmm, jack: V}, length: 0.62, radius: 0.0016, color: "#c41e1e", static: true,
@@ -90,5 +90,5 @@ cameras:   # one camera only: the top cam (sim: rendered by three.js | real: USB
 
 obstacles:   # other things on the bench (collision boxes + photoreal visuals in the web app)
   - {name: soldering_station, kind: soldering_station, pos: [-0.64, -0.02], yaw_deg: 20, size: [0.13, 0.16, 0.10]}
-  - {name: iron_stand, kind: iron_stand, pos: [-0.68, 0.17], yaw_deg: 10, size: [0.09, 0.12, 0.16]}
+  - {name: iron_stand, kind: iron_stand, pos: [-0.495, 0.02], yaw_deg: 35, size: [0.09, 0.13, 0.19]}   # right of the station, grip toward the operator
   - {name: silicone_mat, kind: silicone_mat, pos: [0.56, -0.20], yaw_deg: -4, size: [0.32, 0.23, 0.006]}

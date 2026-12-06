@@ -1,6 +1,7 @@
 "use client";
 // Oscilloscope (GW Instek GDS-1104B: photo-textured front + live screen) and a procedural bench DMM (live LCD).
-import { RoundedBox, useTexture } from "@react-three/drei";
+import { useTexture } from "@react-three/drei";
+import { RoundedBox } from "./RoundedBox";
 import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
@@ -49,44 +50,45 @@ function useLiveCanvas(w: number, h: number, draw: (c: CanvasRenderingContext2D,
   return tex;
 }
 
-// Front-panel controls of the GDS-1104B, in pixels of scope_front.jpg (1536 x 832 = 384 x 208 mm, 0.25 mm/px).
+// Front-panel controls of the GDS-1104B in panel pixels (1536 x 832 = 384 x 208 mm, 0.25 mm/px) of the rectified
+// scope_front.jpg (tools/make_scope_texture.py; the image itself is 2048 wide, crops use these normalised).
 // Each one is a real 3D part whose face shows its own crop of the photo, so labels and shading stay exact.
 const TEX_W = 1536,
   TEX_H = 832;
 type Key = [u: number, v: number, w: number, h: number];
 const KNOBS_BIG: [number, number, number][] = [
-  [975, 108, 37], // VARIABLE
-  [1378, 268, 42], // horizontal SCALE
-  [950, 640, 41], // CH1..CH4 vertical SCALE
-  [1075, 641, 41],
-  [1197, 642, 41],
-  [1318, 642, 41],
+  [980, 97, 36], // VARIABLE
+  [1406, 246, 42], // horizontal SCALE
+  [970, 621, 44], // CH1..CH4 vertical SCALE
+  [1108, 622, 45],
+  [1243, 623, 45],
+  [1376, 623, 45],
 ];
 const KNOBS_SMALL: [number, number, number][] = [
-  [1222, 270, 26], // horizontal POSITION
-  [960, 405, 25], // vertical POSITION CH1..CH4
-  [1088, 405, 25],
-  [1218, 408, 25],
-  [1340, 408, 25],
-  [1448, 408, 25], // trigger LEVEL
+  [1243, 248, 26], // horizontal POSITION
+  [974, 379, 26], // vertical POSITION CH1..CH4
+  [1110, 379, 26],
+  [1248, 382, 26],
+  [1378, 382, 26],
+  [1494, 382, 26], // trigger LEVEL
 ];
 const ROUND_KEYS: [number, number, number][] = [
-  [1146, 428, 19], // MATH
-  [1142, 488, 18], // REF
-  [1138, 543, 18], // BUS
-  [175, 745, 36], // POWER
+  [1173, 402, 20], // MATH
+  [1172, 463, 19], // REF
+  [1171, 519, 19], // BUS
+  [104, 735, 40], // POWER
 ];
 const KEYS: Key[] = [
-  [1083, 76, 66, 44], [1185, 76, 64, 44], [1286, 79, 64, 44], [1387, 79, 66, 44], // Measure Cursor APP Acquire
-  [1080, 140, 66, 44], [1181, 141, 64, 44], [1279, 142, 66, 44], [1380, 143, 64, 44], // Display Help Save Utility
-  [1489, 80, 80, 46], [1480, 144, 76, 42], [1472, 207, 72, 42], [1462, 268, 70, 42], // Autoset Run Single Default
-  [969, 240, 58, 40], [1097, 238, 62, 40], [1093, 293, 62, 40], [1287, 240, 62, 40], [1278, 296, 56, 38],
-  [1037, 265, 42, 38], [1147, 265, 42, 38],
-  [955, 512, 62, 42], [1080, 514, 62, 42], [1204, 516, 62, 42], [1327, 516, 62, 42], // CH1..CH4
-  [1427, 515, 56, 42], [1418, 578, 56, 42], [1410, 638, 56, 42], // trigger Menu 50% Force
-  [875, 92, 34, 40], [872, 185, 42, 52], [870, 260, 42, 52], [868, 335, 42, 52], [866, 408, 42, 52], [864, 478, 42, 52],
-  [860, 572, 30, 36], [857, 637, 32, 36],
-  ...[181, 273, 368, 462, 555, 648, 740].map((u): Key => [u, 645, 66, 34]), // bottom soft keys
+  [1089, 68, 67, 40], [1192, 68, 65, 40], [1295, 70, 65, 40], [1397, 70, 67, 40], // Measure Cursor APP Acquire
+  [1089, 126, 68, 40], [1192, 127, 66, 40], [1293, 128, 68, 40], [1396, 129, 66, 40], // Display Help Save Utility
+  [1501, 71, 81, 42], [1499, 130, 78, 39], [1497, 188, 74, 39], [1493, 246, 73, 40], // Autoset Run Single Default
+  [978, 219, 60, 38], [1111, 217, 64, 38], [1109, 270, 65, 38], [1308, 219, 64, 38], [1303, 273, 59, 37],
+  [1050, 243, 44, 36], [1164, 243, 44, 36],
+  [971, 487, 67, 43], [1107, 489, 67, 43], [1241, 491, 67, 43], [1374, 491, 67, 43], // CH1..CH4
+  [1483, 490, 61, 43], [1480, 555, 61, 44], [1478, 619, 62, 45], // trigger Menu 50% Force
+  [878, 82, 35, 36], [876, 168, 43, 48], [875, 238, 44, 49], [874, 310, 44, 51], [873, 382, 45, 52], [872, 452, 45, 53],
+  [870, 549, 33, 38], [867, 618, 35, 38],
+  [121, 626, 73, 36], [222, 626, 73, 36], [327, 626, 73, 36], [431, 626, 73, 36], [534, 626, 73, 36], [637, 626, 73, 36], [738, 626, 73, 36], // bottom soft keys
 ];
 
 /** Crop of the front photo for one control (shares the image source, so no extra upload). */
@@ -177,7 +179,7 @@ function Scope({ m }: { m: InstrumentMeta }) {
   const [w, d, h] = m.size;
   const front = useTexture(m.front_texture ?? "/textures/scope_front.jpg");
   front.colorSpace = THREE.SRGBColorSpace;
-  front.anisotropy = 8;
+  front.anisotropy = 16;
   const screen = useLiveCanvas(800, 480, (c, now) => drawScope(c, useBench.getState().state?.instruments.scope, now), 12);
   const [sx, sz] = m.screen.center;
   const [sw, sh] = m.screen.size;
@@ -192,7 +194,7 @@ function Scope({ m }: { m: InstrumentMeta }) {
     <InstrumentFrame m={m}>
       {/* light front frame */}
       <RoundedBox args={[w, bezel, h]} radius={0.006} position={[0, yf + bezel / 2, h / 2]} castShadow receiveShadow>
-        <meshStandardMaterial color="#dcdcd4" roughness={0.55} />
+        <meshStandardMaterial color="#cfcfc6" roughness={0.6} envMapIntensity={0.7} />
       </RoundedBox>
       {/* tapered dark rear housing with vent slots */}
       <mesh geometry={rear} position={[0, yf + bezel, 0.004]} castShadow receiveShadow>
@@ -215,7 +217,7 @@ function Scope({ m }: { m: InstrumentMeta }) {
       {/* photo front panel */}
       <mesh position={[0, yf - 0.0007, h / 2]} rotation={[Math.PI / 2, 0, 0]}>
         <planeGeometry args={[w, h]} />
-        <meshStandardMaterial map={front} roughness={0.5} />
+        <meshStandardMaterial map={front} color="#e4e4e4" roughness={0.62} envMapIntensity={0.7} />
       </mesh>
       {/* live screen behind a slightly reflective cover glass */}
       <mesh position={[sx, yf - 0.0012, sz]} rotation={[Math.PI / 2, 0, 0]}>

@@ -1,12 +1,14 @@
 "use client";
 // Fixture plate with ArUco markers + procedural photoreal PCB (soldermask/silk/copper texture + 3D parts).
-import { RoundedBox, useTexture } from "@react-three/drei";
+import { useTexture } from "@react-three/drei";
+import { RoundedBox } from "./RoundedBox";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
 import { setHoverCursor } from "@/lib/cursor";
-import { placeBoard } from "@/lib/nudge";
+import { placeBoard, PULL_MM, PUSH_MM } from "@/lib/nudge";
 import { poses, SIM_URL } from "@/lib/sim";
+import { STEPS, usePresentation } from "@/lib/presentation";
 import { useBench } from "@/lib/store";
 import { canvasTexture, deg, hashStr, rng, Y_TO_Z } from "@/lib/three-utils";
 import type { BoardComponent, BoardMeta, BoardPad, SceneMeta } from "@/lib/types";
@@ -17,8 +19,17 @@ const finishColor = (f: string) => (f === "hasl" ? "#c9ccd1" : "#d8b45a");
 const under = (k: BoardComponent) => ((k.z0 as number) ?? 0) < 0;
 
 // --------------------------------------------------------------------------------------- texture
-function boardTexture(b: BoardMeta) {
-  const s = 24; // px per mm
+// One texture per board object (the presentation swaps between the same recorded boards; prewarmBoard builds them
+// at load). Drawing it is slow: Chrome rasterises the canvas lazily on upload, which froze board swaps for seconds.
+const boardTexCache = new WeakMap<BoardMeta, THREE.Texture>();
+export function boardTexture(b: BoardMeta) {
+  let t = boardTexCache.get(b);
+  if (!t) boardTexCache.set(b, (t = drawBoardTexture(b)));
+  return t;
+}
+
+function drawBoardTexture(b: BoardMeta) {
+  const s = 16; // px per mm
   const [W, H] = b.size;
   const R = rng(hashStr(b.id));
   const cu = finishColor(b.finish);
@@ -28,14 +39,22 @@ function boardTexture(b: BoardMeta) {
     const mask = new THREE.Color(b.soldermask);
     c.fillStyle = b.soldermask;
     c.fillRect(0, 0, W * s, H * s);
-    // subtle mottling
+    // subtle mottling: low frequency, so it is drawn at 2 px/mm and scaled up (900 big alpha circles at full
+    // resolution were the expensive part of the whole texture)
+    const ms = 2;
+    const mc = document.createElement("canvas");
+    mc.width = Math.ceil(W * ms);
+    mc.height = Math.ceil(H * ms);
+    const m = mc.getContext("2d")!;
     for (let i = 0; i < 900; i++) {
-      c.fillStyle = `rgba(${R() > 0.5 ? "255,255,255" : "0,0,0"},${0.015 + R() * 0.02})`;
-      const r = (1 + R() * 6) * s;
-      c.beginPath();
-      c.arc(R() * W * s, R() * H * s, r, 0, Math.PI * 2);
-      c.fill();
+      m.fillStyle = `rgba(${R() > 0.5 ? "255,255,255" : "0,0,0"},${0.015 + R() * 0.02})`;
+      const r = (1 + R() * 6) * ms;
+      m.beginPath();
+      m.arc(R() * W * ms, R() * H * ms, r, 0, Math.PI * 2);
+      m.fill();
     }
+    c.imageSmoothingQuality = "high";
+    c.drawImage(mc, 0, 0, W * s, H * s);
     // copper traces under the mask (slightly lighter)
     const lighter = mask.clone().offsetHSL(0, 0.04, 0.07).getStyle();
     c.strokeStyle = lighter;
@@ -467,7 +486,8 @@ function Part({ k, b, pads }: { k: BoardComponent; b: BoardMeta; pads: BoardPad[
               <boxGeometry args={[w * 0.18, l, (h * 2) / 3]} />
             </mesh>
           ))}
-          {lit && <pointLight color={color} intensity={0.004} distance={0.02} position={[0, 0, h + 0.001]} />}
+          {/* no pointLight here: mounting one changes the light count, which recompiles every shader in the scene
+              (seconds of freeze on each LED toggle / board swap). The emissive + bloom carry the glow. */}
         </group>
       );
     }
@@ -546,7 +566,7 @@ function Pcb({ b }: { b: BoardMeta }) {
   }, [b]);
   const onClick = (e: ThreeEvent<MouseEvent>) => {
     if (useBench.getState().page !== "manual" || e.delta > 4) return;
-    if (e.altKey || e.ctrlKey) return; // Alt/Ctrl+click = move the board (handled on the fixture group)
+    if (e.altKey || e.ctrlKey) return; // Alt/Ctrl+click = push / pull the board (handled on the board group)
     e.stopPropagation();
     let fixture: THREE.Object3D | null = e.object;
     while (fixture && !fixture.userData.fixture) fixture = fixture.parent;
@@ -590,7 +610,8 @@ const ARUCO_PX = 400,
   ARUCO_BORDER = 66,
   SHOW = 1.2; // visible plane = 1.2 x marker size
 function Marker({ id, center, size, z, rot = 0 }: { id: number; center: [number, number]; size: number; z: number; rot?: number }) {
-  const tex = useTexture(`${SIM_URL}/api/aruco/${id}.png`);
+  // the pitch (/present) runs without the sim server: markers recorded next to its scene
+  const tex = useTexture(usePresentation.getState().active ? `/presentation/aruco/${id}.png` : `${SIM_URL}/api/aruco/${id}.png`);
   useMemo(() => {
     const full = (ARUCO_PX + 2 * ARUCO_BORDER) / ARUCO_PX; // texture width in marker sizes
     const rep = SHOW / full;
@@ -631,9 +652,48 @@ function Checker({ c, z }: { c: NonNullable<SceneMeta["fixture"]["checker"]>; z:
   );
 }
 
+function BoardStack({ b, standoff }: { b: BoardMeta; standoff: number }) {
+  return (
+    <>
+      <Pcb b={b} />
+      {[-1, 1].map((sx) =>
+        [-1, 1].map((sy) => (
+          <mesh
+            key={`${sx}${sy}`}
+            position={[sx * ((b.size[0] * MM) / 2 - 0.004), sy * ((b.size[1] * MM) / 2 - 0.004), -(b.thickness + (b.stack_below ?? 0)) * MM - standoff / 2]}
+            rotation={Y_TO_Z}
+            castShadow
+          >
+            <cylinderGeometry args={[0.0028, 0.0028, standoff, 6]} />
+            <meshStandardMaterial color="#c9a54a" metalness={0.9} roughness={0.3} />
+          </mesh>
+        )),
+      )}
+    </>
+  );
+}
+
+/** Drops its children from 4 cm onto z with a small settle. */
+function DropIn({ z, children }: { z: number; children: React.ReactNode }) {
+  const g = useRef<THREE.Group>(null);
+  const t0 = useRef(0);
+  useFrame(() => {
+    if (!g.current) return;
+    const now = performance.now();
+    if (!t0.current) t0.current = now;
+    const k = Math.min(1, (now - t0.current) / 420);
+    const c = 1.70158; // ease-out-back
+    const e = 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2);
+    g.current.position.z = z + 0.04 * (1 - e);
+    g.current.rotation.z = (1 - e) * 0.25;
+  });
+  return <group ref={g} position={[0, 0, z + 0.04]}>{children}</group>;
+}
+
 export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
   const fx = scene.fixture;
   const b = scene.board;
+  const montage = usePresentation((s) => s.active && Boolean(STEPS[s.step]?.showcase));
   const fixtureRef = useRef<THREE.Group>(null);
   const boardRef = useRef<THREE.Group>(null);
   const [fw, fd, fh] = fx.size;
@@ -648,13 +708,21 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
     const yaw = 2 * Math.atan2(poses.xquat[id * 4 + 3], poses.xquat[id * 4]); // pure yaw quaternion (w, x, y, z)
     g.rotation.set(0, 0, yaw + fa);
   });
-  // Alt+click (or Ctrl+click: some Linux desktops grab Alt+click) anywhere on the fixture = move the board centre there
-  const onPlace = (e: ThreeEvent<MouseEvent>) => {
-    if (!(e.altKey || e.ctrlKey) || e.delta > 4 || !fixtureRef.current) return;
+  // Alt+click the board = push it away from the viewer, Shift+Alt+click = pull it slightly towards the viewer
+  // (Ctrl instead of Alt: some Linux desktops grab Alt+click). Direction = view ray flattened onto the fixture plane.
+  const onPush = (e: ThreeEvent<MouseEvent>) => {
+    const f = fixtureRef.current,
+      g = boardRef.current;
+    if (!(e.altKey || e.ctrlKey) || e.delta > 4 || !f || !g) return;
     e.stopPropagation();
     e.nativeEvent.preventDefault();
-    const p = fixtureRef.current.worldToLocal(e.point.clone());
-    void placeBoard(p.x * 1000, p.y * 1000);
+    const d = f.worldToLocal(e.point.clone().add(e.ray.direction)).sub(f.worldToLocal(e.point.clone()));
+    d.z = 0;
+    if (d.lengthSq() < 1e-12) d.set(0, 1, 0); // looking straight down: push = fixture +Y (away from the operator)
+    d.normalize();
+    const pull = e.shiftKey;
+    const step = (pull ? -PULL_MM : PUSH_MM) / 1000;
+    void placeBoard((g.position.x + d.x * step) * 1000, (g.position.y + d.y * step) * 1000, pull ? `pulled ${PULL_MM} mm` : `pushed ${PUSH_MM} mm`);
   };
   // board pose relative to the fixture frame
   const a = -deg(fx.yaw_deg);
@@ -693,7 +761,7 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
     [],
   );
   return (
-    <group ref={fixtureRef} position={[fx.pos[0], fx.pos[1], 0]} rotation={[0, 0, deg(fx.yaw_deg)]} userData={{ fixture: true }} onClick={onPlace}>
+    <group ref={fixtureRef} position={[fx.pos[0], fx.pos[1], 0]} rotation={[0, 0, deg(fx.yaw_deg)]} userData={{ fixture: true }}>
       <RoundedBox args={[fw, fd, fh]} radius={0.0015} position={[0, 0, fh / 2]} castShadow receiveShadow>
         <meshStandardMaterial color={fx.style === "baseboard" ? "#efefec" : "#e6e6e2"} roughness={0.7} />
       </RoundedBox>
@@ -716,20 +784,14 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
         <Marker key={m.id} id={m.id} center={m.center} size={m.size} rot={m.rot_deg ?? 0} z={fh + 0.0001} />
       ))}
       {/* board in fixture frame (follows the streamed PCB body: live top-camera tracking moves it) */}
-      <group ref={boardRef} position={[lx, ly, b.top_z]} rotation={[0, 0, deg(b.pose.yaw_deg - fx.yaw_deg)]}>
-        <Pcb b={b} />
-        {[-1, 1].map((sx) =>
-          [-1, 1].map((sy) => (
-            <mesh
-              key={`${sx}${sy}`}
-              position={[sx * ((b.size[0] * MM) / 2 - 0.004), sy * ((b.size[1] * MM) / 2 - 0.004), -(b.thickness + (b.stack_below ?? 0)) * MM - fx.standoff / 2]}
-              rotation={Y_TO_Z}
-              castShadow
-            >
-              <cylinderGeometry args={[0.0028, 0.0028, fx.standoff, 6]} />
-              <meshStandardMaterial color="#c9a54a" metalness={0.9} roughness={0.3} />
-            </mesh>
-          )),
+      <group ref={boardRef} position={[lx, ly, b.top_z]} rotation={[0, 0, deg(b.pose.yaw_deg - fx.yaw_deg)]} onClick={onPush}>
+        {montage ? (
+          // presentation montage: each recorded board drops onto the fixture
+          <DropIn key={b.id} z={0}>
+            <BoardStack b={b} standoff={fx.standoff} />
+          </DropIn>
+        ) : (
+          <BoardStack b={b} standoff={fx.standoff} />
         )}
       </group>
     </group>

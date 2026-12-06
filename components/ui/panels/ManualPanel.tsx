@@ -102,7 +102,7 @@ function Cartesian({ arm }: { arm: ArmName }) {
       <p className="text-[11px] text-grey mt-0 mb-2">
         Or drag the gizmo at either probe tip in the 3D view: <span className="text-red">X</span>/<span className="text-green">Y</span>/<span style={{ color: "#4ea4ff" }}>Z</span> arrow = move along that axis, <span className="text-yellow">yellow ring</span> = move flat (hold <kbd className="text-yellow">Shift</kbd> = height), <kbd className="text-yellow">Esc</kbd> = cancel.
         Keys: <kbd className="text-yellow">←/→</kbd> X, <kbd className="text-yellow">↑/↓</kbd> Y, <kbd className="text-yellow">Shift+↑/↓</kbd> Z (one step each).
-        <kbd className="text-yellow">Alt+click</kbd> (or Ctrl+click) on the fixture moves the PCB there (sim).
+        <kbd className="text-yellow">Alt+click</kbd> the PCB pushes it away from you, <kbd className="text-yellow">Shift+Alt+click</kbd> pulls it slightly (Ctrl works for Alt; sim).
       </p>
       <div className="grid grid-cols-3 gap-1 w-[240px]">
         <span />

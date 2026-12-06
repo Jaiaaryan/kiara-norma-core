@@ -1,1 +1,1 @@
-http://host.docker.internal:8080/shot.jpg
+http://192.168.1.192:8080/shot.jpg

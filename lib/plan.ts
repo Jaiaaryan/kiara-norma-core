@@ -117,7 +117,13 @@ export function expectedInterval(m: Measurement): number | null {
 }
 
 /** How long the DMM is recorded for a switching measurement: at least 3 level changes even when it is 2x too slow. */
+let recordOverride: number | null = null;
+/** Vibe programs with a long pattern (morse ...): record long enough for a full cycle. null = default. */
+export function setRecordOverride(seconds: number | null) {
+  recordOverride = seconds;
+}
 export function recordWindow(m: Measurement): number {
+  if (recordOverride != null && m.signal_kind === "switching") return recordOverride;
   return Math.min(20, Math.max(6, 6 * (expectedInterval(m) ?? 1) + 2));
 }
 

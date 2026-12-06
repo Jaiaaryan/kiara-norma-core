@@ -2,9 +2,10 @@
 
 Scene inputs: config/*.yaml + boards/*.json + robots/elrobot/elrobot_raw.xml.
 Collision bitmasks:
-  ENV   contype=1 conaffinity=0   (table, instruments, fixture, PCB, pads)
-  ARM   contype=2 conaffinity=3   (arm links + probe tools; collide with ENV + other arms)
-  CABLE contype=4 conaffinity=1   (cables only collide with ENV - keeps the sim stable)
+  ENV   contype=1 conaffinity=0   (table, instruments, fixture, PCB, pads, arm base + motor 1 = static)
+  ARM   contype=2 conaffinity=7   (arm links + probe tools; collide with ENV + other arms + cables)
+  CABLE contype=4 conaffinity=5   (cables collide with ENV, arms and other cables; the end of each lead is
+                                   excluded from its own probe/holder, which it is attached to)
   KEEPOUT contype=8 conaffinity=0 (planning-only PCB keep-out box; arms get bit 8 in the planning model)
 """
 from __future__ import annotations
@@ -28,11 +29,11 @@ MESH_DIR = REPO_ROOT / "public/models/elrobot"
 RAW_ROBOT = SIM_ROOT / "robots/elrobot/elrobot_raw.xml"
 CONFIG_DIR = SIM_ROOT / "config"
 CONFIG = CONFIG_DIR / "bench.yaml"
-DEFAULT_BENCH = "lab"
+DEFAULT_BENCH = "hackathon"
 
 ENV = dict(contype="1", conaffinity="0")
-ARM = dict(contype="2", conaffinity="3")
-CABLE = dict(contype="4", conaffinity="1")
+ARM = dict(contype="2", conaffinity="7")
+CABLE = dict(contype="4", conaffinity="5")
 NOCOL = dict(contype="0", conaffinity="0")
 
 ARM_JOINTS = [f"rev_motor_0{i}" for i in range(1, 8)]
@@ -41,6 +42,7 @@ GRIPPER_BODY = "Gripper_Base_v1_1"
 JAWS = {"Gripper_Jaw_01_v1_1": "Probe_Jaw_01", "Gripper_Jaw_02_v1_1": "Probe_Jaw_02"}   # stock -> printed V-jaws
 CARRIERS = ["Probe_Carrier"]
 PRINT_RGBA = "0.96 0.77 0.09 1"   # yellow PETG carriers
+HOLDER_RGBA = "0.45 0.24 0.68 1"  # purple PLA probe holders (hackathon rig)
 JAW_RGBA = "0.17 0.17 0.18 1"     # black PETG jaws
 
 
@@ -53,7 +55,7 @@ def load_config(path: Path = CONFIG) -> dict:
         # A shared model must still connect to the active bench's own physical devices.
         hardware = cfg.get("arm_hardware", {})
         cfg["arms"] = [{**arm, "hardware": hardware.get(arm["name"], {})} for arm in rig["arms"]]
-    cfg.setdefault("bench", {"id": DEFAULT_BENCH, "name": "Lab bench", "description": ""})
+    cfg.setdefault("bench", {"id": "lab", "name": "Lab bench", "description": ""})
     return cfg
 
 
@@ -164,7 +166,7 @@ def _robot_tree(prefix: str, tool: dict, grip: dict, color: str | None = None) -
                 child.set("name", f"{prefix}{mesh}")
                 is_servo = mesh.startswith("ST3215")
                 child.set("rgba", "0.08 0.08 0.09 1" if is_servo else jaw_rgba if mesh in jaw_meshes else link_rgba)
-                attrs = ARM if in_body else NOCOL  # static base never collides
+                attrs = ARM if in_body else ENV  # static base + motor 1: an obstacle for cables + the other arm
                 for k, v in attrs.items():
                     child.set(k, v)
             elif child.tag == "joint":
@@ -279,7 +281,7 @@ def _add_holder(gb: ET.Element, prefix: str, tool: dict, grip: dict):
     ET.SubElement(gb, "inertial", pos="0.015 0.012 0", mass="0.03", diaginertia="1e-5 1e-5 1e-5")   # holder + probe
     R, t, Rt, tt = _holder_frame(grip)
     ET.SubElement(gb, "geom", name=f"{prefix}tool_holder", type="mesh", mesh=grip["mesh"], pos=f(t), quat=f(mat2quat(R)),
-                  rgba=PRINT_RGBA, **ARM)   # convex hull is fine for collisions (35 x 47 x 19 mm block)
+                  rgba=HOLDER_RGBA, **ARM)   # convex hull is fine for collisions (35 x 47 x 19 mm block)
     fr = ET.SubElement(gb, "frame", pos=f(tt), quat=f(mat2quat(Rt)))
     tip = grip["tip_y"]
     comp = grip["compliance"]
@@ -395,7 +397,8 @@ def _environment(wb: ET.Element, cfg: dict, meta: dict):
 
     for ob in cfg.get("obstacles", []):
         w, d, h = ob["size"]
-        body = ET.SubElement(wb, "body", name=f"obst_{ob['name']}", pos=f([ob["pos"][0], ob["pos"][1], 0]),
+        z0 = ob["pos"][2] if len(ob["pos"]) > 2 else 0.0   # optional z: hanging things (camera boom)
+        body = ET.SubElement(wb, "body", name=f"obst_{ob['name']}", pos=f([ob["pos"][0], ob["pos"][1], z0]),
                              quat=f(yaw_quat(ob.get("yaw_deg", 0))))
         _box(body, f"obst_{ob['name']}", [0, 0, h / 2], [w / 2, d / 2, h / 2])
     meta["obstacles"] = cfg.get("obstacles", [])
@@ -561,7 +564,8 @@ def _add_cable(wb, eq, name, pts, radius, rgba, end_site_target, clips=()):
                           solref="0.01 1")
         L = float(seg[i])
         ET.SubElement(body, "geom", name=f"{bname}_g", type="capsule", size=f(radius), fromto=f([0, 0, 0, L * 0.98, 0, 0]),
-                      rgba=rgba, density="1600", friction="0.8 0.01 0.0001", group="2", **CABLE)
+                      rgba=rgba, density="1600", friction="0.8 0.01 0.0001", group="2",
+                      solref="0.005 1", margin="0.001", **CABLE)   # stiff + early contact: a 1.8 mm lead vs a fast arm
         if i == n_seg - 1:
             ET.SubElement(body, "site", name=f"{name}_end", pos=f([L, 0, 0]), size="0.002", group="4")
         bodies.append(bname)
@@ -685,6 +689,12 @@ def build_scene(cfg: dict | None = None, board_id: str | None = None, _anchors: 
         clip_wp = cab.get("clips", [-1] if route else [])
         clip_nodes = sorted({way_idx[k] for k in clip_wp})
         bodies = _add_cable(wb, eq, cab["name"], pts, cab["radius"], rgba, target_site, clips=clip_nodes)
+        # the lead's last segments hang off the probe's strain relief: don't let them fight their own anchor
+        ap = f"{to['arm']}/"
+        ET.SubElement(contact, "exclude", body1=bodies[0], body2=bodies[1])   # plug is static: no parent filter
+        for bn in bodies[-3:]:
+            for ab in ("probe", GRIPPER_BODY):
+                ET.SubElement(contact, "exclude", body1=bn, body2=f"{ap}{ab}")
         meta["cables"].append({**cab, "bodies": bodies, "anchor": a.tolist(), "end_site": target_site,
                                "clip_points": [pts[i].round(5).tolist() for i in clip_nodes],
                                "clip_yaw": [round(math.atan2(*(pts[i + 1] - pts[i - 1])[1::-1]), 4) for i in clip_nodes],
@@ -700,6 +710,8 @@ def build_scene(cfg: dict | None = None, board_id: str | None = None, _anchors: 
             chain = chain[:7]
         for i in range(len(chain) - 2):
             ET.SubElement(contact, "exclude", body1=f"{p}{chain[i]}", body2=f"{p}{chain[i + 2]}")
+        for c in chain[:2]:   # the base (+ motor 1) collides now: not with its own first links
+            ET.SubElement(contact, "exclude", body1=f"{p}base", body2=f"{p}{c}")
         ET.SubElement(contact, "exclude", body1=f"{p}{chain[6]}", body2=f"{p}{chain[4]}")
         if holder:
             ET.SubElement(contact, "exclude", body1=f"{p}probe", body2=f"{p}Joint_06_v1_1")

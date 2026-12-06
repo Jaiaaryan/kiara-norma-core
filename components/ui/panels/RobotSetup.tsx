@@ -27,7 +27,6 @@ export function ArmHardwareControls({ arm }: { arm: string }) {
   const st = hw?.arm_state?.[arm];
   if (!hw?.connected || !st) return null;
   const release = () => {
-    if (!window.confirm(`Release torque on the real ${arm}?\nThe arm goes limp and DROPS. Hold it first.`)) return;
     call("release torque", () => simPost("/api/robot/torque", { arm, enabled: false }));
   };
   return (
@@ -220,14 +219,14 @@ export function ArmTeach() {
             From kiara teach
           </Btn>
         )}
-        <Btn size="sm" variant={fit?.ok ? "cta" : "line"} disabled={busy || !fit} onClick={() => (fit?.ok || window.confirm("The fit is outside the limits. Install anyway?")) && run("install", "/api/armcal/install", { force: !fit?.ok })}>
+        <Btn size="sm" variant={fit?.ok ? "cta" : "line"} disabled={busy || !fit} onClick={() => run("install", "/api/armcal/install", { force: !fit?.ok })}>
           Install
         </Btn>
-        <Btn size="sm" variant="ghost" disabled={busy || !st?.samples.length} onClick={() => window.confirm("Forget all touches of this arm?") && run("clear", "/api/armcal/remove", {})}>
+        <Btn size="sm" variant="ghost" disabled={busy || !st?.samples.length} onClick={() => run("clear", "/api/armcal/remove", {})}>
           Clear touches
         </Btn>
         {st?.taught && (
-          <Btn size="sm" variant="ghost" disabled={busy} onClick={() => window.confirm("Back to the bench yaml pose?") && run("reset", "/api/armcal/reset")}>
+          <Btn size="sm" variant="ghost" disabled={busy} onClick={() => run("reset", "/api/armcal/reset")}>
             Reset
           </Btn>
         )}

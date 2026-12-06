@@ -96,9 +96,9 @@ STILL_S = 0.3
 # stehen. Wie im IK-Beispiel des Repos wird das Ziel dann um den Rest
 # verschoben: höchstens MAX_NUDGES Mal, nur bei Resten bis NUDGE_RANGE_TICKS
 # (mehr heißt: der Arm ist blockiert), bis der Rest höchstens NUDGE_TICKS ist.
-NUDGE_TICKS = 4
+NUDGE_TICKS = 2
 NUDGE_RANGE_TICKS = 60
-MAX_NUDGES = 3
+MAX_NUDGES = 6
 NUDGE_SPEED = round(DEFAULT_SPEED * TICKS_PER_RAD)  # Schritte/s
 # Langsamer fährt kein Motor (Schritte/s, 1,8 Grad/s), auch der mit dem
 # kürzesten Weg nicht: Sonst kriecht er, und sein Kriechen sieht aus wie Stehen.
@@ -106,14 +106,23 @@ MIN_MOTOR_SPEED = 20
 POLL_S = 0.02
 
 # Register des ST3215 (ab 40 im RAM)
+ADDR_PID = 21            # 21 P, 22 D, 23 I der Lageregelung
 ADDR_TORQUE_ENABLE = 40
 ADDR_ACCELERATION = 41   # 41 Beschleunigung, 42 Ziel, 44 Zeit, 46 Geschwindigkeit
 ADDR_PRESENT_POSITION = 56
+ADDR_STATUS = 65         # Fehlerbits; Bit 5 = Überlast
 # Dauerhaft im Motor (EEPROM): Nullpunkt-Verschiebung, Betrag mit Vorzeichen in Bit 11.
 # Gemeldete Stellung = Encoder - Verschiebung. Schreiben nur mit geöffneter Sperre.
 ADDR_POSITION_OFFSET = 31
 ADDR_LOCK = 55           # 0 = EEPROM beschreibbar, 1 = gesperrt
 MAX_OFFSET = 2047
+
+# Lageregler der Servos. Ab Werk / von NormaCore Station (P=16 bzw. 32, I=0) bleiben die
+# Gelenke unter Last bis zu 25 Schritte (2,2 Grad) vor dem Ziel stehen; mit I-Anteil sind es
+# 1 bis 3 Schritte (gemessen am 06.12.2026, beide Arme). Geschrieben wird bei gesperrtem
+# EEPROM: gilt bis zum Ausschalten des Netzteils, im Motor bleibt nichts.
+GAINS = (32, 32, 8)      # P, D, I
+GAINS_SOFT = (32, 32, 0)  # ohne I: nachgiebig wie eine Feder (Andruck auf ein Ziel)
 
 INST_READ = 2
 INST_WRITE = 3
@@ -344,6 +353,7 @@ def set_torque(enabled: bool) -> None:
         # Ziel, sonst springt er auf ein altes Ziel aus einem früheren Programm.
         ticks = _read_ticks(for_motion=True)
         speed = round(DEFAULT_SPEED * TICKS_PER_RAD)
+        set_gains()
         for motor in MOTOR_IDS:
             bus.write(motor, ADDR_ACCELERATION,
                       struct.pack("<BHHH", ACCELERATION, ticks[motor], 0, speed))
@@ -360,6 +370,39 @@ def set_torque(enabled: bool) -> None:
                 except IOError:
                     pass
         raise
+
+
+def set_gains(gains=None) -> None:
+    """P, D, I der Lageregelung aller Motoren setzen (nur im RAM, siehe GAINS)."""
+    bus = _connection()
+    data = bytes(GAINS if gains is None else gains)
+    for motor in MOTOR_IDS:
+        bus.write(motor, ADDR_PID, data)
+
+
+def overloaded() -> list:
+    """Motoren, deren Überlastschutz angesprochen hat (Status-Bit 5). Sie halten nur noch
+    mit der Schutzkraft, bis clear_overload() sie zurücksetzt."""
+    bus = _connection()
+    return [motor for motor in MOTOR_IDS if bus.read(motor, ADDR_STATUS, 1)[0] & 0x20]
+
+
+def clear_overload() -> list:
+    """Setzt den Überlastschutz zurück: betroffene Motoren kurz kraftlos, dann haltend an
+    der jetzigen Stellung. Liefert die zurückgesetzten Motoren."""
+    bus = _connection()
+    motors = overloaded()
+    for motor in motors:
+        bus.write(motor, ADDR_TORQUE_ENABLE, bytes([0]))
+    if motors:
+        time.sleep(0.4)
+        ticks = _read_ticks()
+        speed = round(DEFAULT_SPEED * TICKS_PER_RAD)
+        for motor in motors:
+            bus.write(motor, ADDR_ACCELERATION,
+                      struct.pack("<BHHH", ACCELERATION, ticks[motor], 0, speed))
+            bus.write(motor, ADDR_TORQUE_ENABLE, bytes([1]))
+    return motors
 
 
 def _torque_is_on() -> bool:
@@ -400,6 +443,8 @@ def move_joints(angles: list, speed: float | None = None, *, jog: bool = False, 
     if _stop.is_set():
         return False
     start = _read_ticks(for_motion=True)
+    if not jog:
+        clear_overload()
     if not _torque_is_on():
         if jog:
             raise RuntimeError("Enable arm torque before jogging.")
@@ -421,6 +466,42 @@ def move_joints(angles: list, speed: float | None = None, *, jog: bool = False, 
             except OSError:
                 pass
         raise
+
+
+def stream_joints(waypoints: list, step_s: float = 0.12) -> bool:
+    """Dicht liegende Wegpunkte (rad) ohne Halt nacheinander abfahren: alle step_s ein neues
+    Ziel, die Geschwindigkeit jedes Motors so, dass er es in step_s erreicht. So fahren die
+    Gelenke gemeinsam die vorgegebene Bahn (z. B. eine gerade Linie der Spitze), statt jedes
+    für sich mit eigener Rampe zum Endpunkt. Am letzten Wegpunkt wird wie bei move_joints
+    genau angefahren. False: blockiert oder abgebrochen (der Arm hält)."""
+    if not waypoints:
+        return True
+    bus = _connection()
+    _stop.clear()
+    last = _read_ticks(for_motion=True)
+    clear_overload()
+    if not _torque_is_on():
+        set_torque(True)
+    for angles in waypoints[:-1]:
+        began = time.monotonic()
+        if _stop.is_set():
+            _hold_position(bus, _read_ticks(), jog=False)
+            return False
+        goals = {motor: _angle_to_ticks(i, float(angle))
+                 for i, (motor, angle) in enumerate(zip(MOTOR_IDS, angles))}
+        for motor, (low, high) in zip(MOTOR_IDS, _ticks_at_limits()):
+            if not low <= goals[motor] <= high:
+                raise ValueError(f"Motor {motor}: Wegpunkt außerhalb der Grenzen")
+        for motor in MOTOR_IDS:
+            speed = max(MIN_MOTOR_SPEED, math.ceil(abs(goals[motor] - last[motor]) / step_s))
+            bus.write(motor, ADDR_ACCELERATION, struct.pack("<BHHH", 0, goals[motor], 0, speed))
+        last = goals
+        ticks = _read_ticks()
+        if max(abs(goals[m] - ticks[m]) for m in MOTOR_IDS) > 6 * NUDGE_RANGE_TICKS:
+            _hold_position(bus, ticks, jog=False)   # weit hinter der Bahn: blockiert
+            return False
+        time.sleep(max(0.0, step_s - (time.monotonic() - began)))
+    return move_joints(waypoints[-1], speed=0.2)
 
 
 def _write_goals(bus: _Bus, goals: dict, travel: dict, duration: float, jog: bool) -> bool:
@@ -502,7 +583,12 @@ def _wait_until_there(goals: dict, timeout: float, jog_tolerance: int | None = N
     if jog_tolerance is not None:
         _hold_position(bus, ticks)
         return False
-    return max(abs(goals[m] - ticks[m]) for m in goals) <= ARRIVAL_TICKS
+    if max(abs(goals[m] - ticks[m]) for m in goals) <= ARRIVAL_TICKS:
+        return True
+    # Blockiert: Ziel = jetzige Stellung. Sonst drückt der I-Anteil weiter, bis der
+    # Überlastschutz des Servos anspricht (dann hält der Motor nur noch mit 20 %).
+    _hold_position(bus, ticks, jog=False)
+    return False
 
 
 def calibrate() -> None:
