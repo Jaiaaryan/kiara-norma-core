@@ -282,6 +282,7 @@ export interface SimState {
   board: { id: string; pose: { pos: Vec3; yaw_deg: number } };
   camera_source?: "twin" | "real"; // overview camera: rendered twin, or the real top camera driving the twin
   keepout: { center: Vec3; size: Vec3; yaw_deg: number } | null;
+  extra_boards?: { id: string; cx_mm: number; cy_mm: number; yaw_deg: number }[]; // other boards the top cam sees (visual only)
   scene_version: number;
   events: { t: number; kind: string; msg: string }[];
   hardware: HardwareStatus | null;

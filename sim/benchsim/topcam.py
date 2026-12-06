@@ -593,6 +593,9 @@ class TopCamTracker:
         self.hist.clear()
         self.others = None           # other boards' matchers, built lazily (auto-detect)
         self.miss = 0
+        self.extra: dict[str, dict] = {}   # other boards seen on the desk (shown in the twin, visual only)
+        self.extra_i = 0
+        self.sim.extra_boards = []
 
     def _other_matchers(self) -> list:
         """Every other board with a top template: tried when the current board is not on the desk."""
@@ -622,6 +625,22 @@ class TopCamTracker:
         self.sim.load(bid)
         self.reload()
         return hit
+
+    def _track_extra(self, img, R, t, main: dict | None):
+        """One other board template per frame on the whole image: boards lying next to the DUT show up in the 3D
+        scene (no physics, no pads). Gone after 10 s without a hit."""
+        others = self._other_matchers()
+        now = time.time()
+        if others:
+            bid, m = others[self.extra_i % len(others)]
+            self.extra_i += 1
+            hit = m.match(img, self.cal, R, t, self.board_z_mm())
+            far = main is None or math.hypot(hit["cx_mm"] - main["cx_mm"], hit["cy_mm"] - main["cy_mm"]) > 20 if hit else False
+            if hit is not None and hit["inliers"] >= 15 and far:
+                self.extra[bid] = {"id": bid, "cx_mm": round(hit["cx_mm"], 2), "cy_mm": round(hit["cy_mm"], 2),
+                                   "yaw_deg": round(hit["yaw_deg"], 2), "t": now}
+        self.extra = {k: v for k, v in self.extra.items() if now - v["t"] < 10 and k != self.sim.board["id"]}
+        self.sim.extra_boards = list(self.extra.values()) if self.sim.camera_source == "real" else []
 
     def board_z_mm(self) -> float:
         fx = self.sim.meta["fixture"]
@@ -694,6 +713,7 @@ class TopCamTracker:
             m = self._detect_other(img, R, t)
         else:
             self.miss = 0
+        self._track_extra(img, R, t, m)
         if m is None:
             self.hist.clear()
             self.status = {**st, "state": "board_not_found"}

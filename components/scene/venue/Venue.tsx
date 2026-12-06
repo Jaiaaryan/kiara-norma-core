@@ -7,6 +7,7 @@ import { useMemo } from "react";
 import * as THREE from "three";
 import { useBench } from "@/lib/store";
 import {
+  ANCHORS,
   anchorFor,
   anchorTransform,
   EVENT_STAGE_Z,
@@ -183,6 +184,33 @@ function Building() {
   );
 }
 
+/** Easter egg: framed team photo (hackathon, 2026-12-06) on the team-room partition, right of the TV. */
+function TeamPhoto() {
+  const map = useTexture("/venue/team_photo.jpg");
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  const [ax, ay] = ANCHORS.teamroom.at;
+  const W = 0.56, H = 0.42; // 4:3 print
+  const p: V3 = [ax + 1.45, ay + 0.958, ZU + 1.3]; // panel front face at local y = 0.96
+  return (
+    <group position={p}>
+      {/* black frame + white passe-partout, photo in front */}
+      <mesh position={[0, 0.006, 0]}>
+        <boxGeometry args={[W + 0.09, 0.012, H + 0.09]} />
+        <meshStandardMaterial color="#141414" roughness={0.5} />
+      </mesh>
+      <mesh position={[0, -0.0005, 0]} rotation={ROT.S}>
+        <planeGeometry args={[W + 0.05, H + 0.05]} />
+        <meshStandardMaterial color="#f1efe9" roughness={0.9} />
+      </mesh>
+      <mesh position={[0, -0.001, 0]} rotation={ROT.S}>
+        <planeGeometry args={[W, H]} />
+        <meshStandardMaterial map={map} roughness={0.35} />
+      </mesh>
+    </group>
+  );
+}
+
 export function Venue() {
   const benchId = useBench((s) => s.scene?.bench?.id);
   const override = useVenue((s) => s.override);
@@ -191,6 +219,7 @@ export function Venue() {
     <group>
       <group position={t.position} rotation={t.rotation} ref={(g) => void (g && Object.assign((window as unknown as { __venue: object }).__venue, { group: g }))}>
         <Building />
+        <TeamPhoto />
       </group>
       {/* key light with shadows on the bench (stays with the bench, not with the building) */}
       <directionalLight

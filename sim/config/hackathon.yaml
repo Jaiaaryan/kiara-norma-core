@@ -135,8 +135,8 @@ instruments:
     scpi: null
 
 cables:   # red lead: leader probe -> V, black lead: follower probe -> COM
-  - {name: red_probe_lead, from: {instrument: dmm, jack: V}, to: {arm: leader}, length: 0.39, radius: 0.0018, segments: 16, color: "#c41e1e"}
-  - {name: black_probe_lead, from: {instrument: dmm, jack: COM}, to: {arm: follower}, length: 0.50, radius: 0.0018, segments: 20, color: "#161616"}
+  - {name: red_probe_lead, from: {instrument: dmm, jack: V}, to: {arm: leader}, length: 0.80, radius: 0.0018, segments: 28, color: "#c41e1e"}
+  - {name: black_probe_lead, from: {instrument: dmm, jack: COM}, to: {arm: follower}, length: 0.90, radius: 0.0018, segments: 32, color: "#161616"}
 
 cameras:
   overview:   # phone (IP Webcam app) straight above the desk. Pose/FOV below are placeholders: the calibration

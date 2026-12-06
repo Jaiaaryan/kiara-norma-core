@@ -12,7 +12,7 @@ import { useBench, useSettings } from "@/lib/store";
 import { attachCursor, setGestureCursor } from "@/lib/cursor";
 import { registerControls, VIEW_PRESETS } from "@/lib/view";
 import { Bench } from "./Bench";
-import { boardTexture, BoardOnFixture } from "./Board";
+import { boardTexture, BoardOnFixture, ExtraBoards } from "./Board";
 import { Cables } from "./Cables";
 import { CameraRigs } from "./CameraRigs";
 import { Instruments } from "./Instruments";
@@ -170,6 +170,7 @@ export default function Scene({ paused = false }: { paused?: boolean }) {
             <group key={`scene-${sceneVersion}`}>
               <Instruments scene={scene} />
               <BoardOnFixture scene={scene} />
+              <ExtraBoards scene={scene} />
               <Robots scene={scene} />
               <RobotGhosts scene={scene} />
               <Cables scene={scene} />

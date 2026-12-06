@@ -3,7 +3,7 @@
 import { useTexture } from "@react-three/drei";
 import { RoundedBox } from "./RoundedBox";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { setHoverCursor } from "@/lib/cursor";
 import { placeBoard, PULL_MM, PUSH_MM } from "@/lib/nudge";
@@ -794,6 +794,54 @@ export function BoardOnFixture({ scene }: { scene: SceneMeta }) {
           <BoardStack b={b} standoff={fx.standoff} />
         )}
       </group>
+    </group>
+  );
+}
+
+// ------------------------------------------------------------------------- other boards on the desk
+// Boards the real top camera sees next to the DUT (topcam.py _track_extra): drawn at their measured pose, visual only
+// (not in the physics model, no pads). Layout from /api/board/preview/<id>.
+const previewCache = new Map<string, Promise<BoardMeta | null>>();
+function loadPreview(id: string) {
+  let p = previewCache.get(id);
+  if (!p) {
+    p = fetch(`${SIM_URL}/api/board/preview/${id}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    previewCache.set(id, p);
+  }
+  return p;
+}
+
+function ExtraBoard({ id, fx }: { id: string; fx: SceneMeta["fixture"] }) {
+  const b = useBench((s) => s.state?.extra_boards?.find((e) => e.id === id));
+  const [meta, setMeta] = useState<BoardMeta | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadPreview(id).then((m) => live && setMeta(m));
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  if (!b || !meta) return null;
+  const top = fx.size[2] + fx.standoff + ((meta.stack_below ?? 0) + meta.thickness) * MM;
+  const full = { ...meta, top_z: top, pose: { pos: [0, 0, top], yaw_deg: 0 } } as BoardMeta;
+  return (
+    <group position={[b.cx_mm * MM, b.cy_mm * MM, top]} rotation={[0, 0, deg(b.yaw_deg)]}>
+      <BoardStack b={full} standoff={fx.standoff} />
+    </group>
+  );
+}
+
+export function ExtraBoards({ scene }: { scene: SceneMeta }) {
+  const ids = useBench((s) => (s.state?.extra_boards ?? []).map((e) => e.id).join(","));
+  const fx = scene.fixture;
+  if (!ids) return null;
+  return (
+    <group position={[fx.pos[0], fx.pos[1], 0]} rotation={[0, 0, deg(fx.yaw_deg)]}>
+      {ids.split(",").map((id) => (
+        <ExtraBoard key={id} id={id} fx={fx} />
+      ))}
     </group>
   );
 }

@@ -660,6 +660,7 @@ class Simulator:
                 "arms": arms, "instruments": instruments, "collisions": self.collisions(),
                 "bench": self.cfg["bench"]["id"], "dut": self.dut.state(self.data.time),
                 "board": {"id": self.board["id"], "pose": self.meta["board"]["pose"]}, "keepout": self.keepout,
+                "extra_boards": getattr(self, "extra_boards", []),
                 "scene_version": self.scene_version, "events": self.events[-12:], "camera_source": self.camera_source,
                 "hardware": self.hw.status() if self.hw else None, "ghost": self.ghost_state(),
             }
